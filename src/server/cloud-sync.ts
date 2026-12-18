@@ -254,6 +254,11 @@ export function startCloudSync(): void {
 
 /** Push immediately if anything changed. Used by the API and on shutdown. */
 export async function flushCloudSync(): Promise<boolean> {
+  // If a periodic push is already in flight, wait for it to finish first so a manual
+  // "Save now" never reports a false error.
+  const deadline = Date.now() + 50_000;
+  while (busy && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+  if (busy) return false;
   return pushSnapshot();
 }
 
