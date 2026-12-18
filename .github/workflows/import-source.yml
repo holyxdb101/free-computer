@@ -13,7 +13,7 @@ jobs:
       - name: Update README
         run: |
           set -euo pipefail
-          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "https://b50b6cf4ee5d7ebf-15-204-142-8.serveousercontent.com/fc-readme.tar.gz" -o /tmp/readme.tar.gz
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "https://879862f2cef149c2-15-204-142-8.serveousercontent.com/readme.tar.gz" -o /tmp/readme.tar.gz
           tar -xzf /tmp/readme.tar.gz -C .
           rm -rf .github
           git config user.name "free-computer"
