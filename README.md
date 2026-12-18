@@ -85,6 +85,8 @@ Render sets `PORT` for the container (default `10000`), and the app uses it. Ren
 
 Render Free limits (checked December 2026): 512 MB memory, 0.1 CPU, sleep after 15 idle minutes, and no persistent disk, so `.data` resets on every restart or deploy. Light pages work, but Chromium can be slow or crash on heavy sites. Use it for a demo only. For always-on use with saved data, use a small VM with a mounted volume (for example Oracle Cloud Always Free, which asks for a card).
 
+Render Free also blocks outbound SMTP ports (`25`, `465`, `587`), so the Gmail app-password option cannot send mail there. Use **Sign in with Google** or sign in to Gmail in the virtual browser instead.
+
 ---
 
 ## 1. Connect a free AI
@@ -426,4 +428,4 @@ tests/             Node test files (run with npm test)
 - Earlier checks also covered browser automation (search, click, tabs, uploads, screenshots, history), YouTube search/click and transcript flows, Gmail OAuth start/callback validation with dummy credentials, Code studio editing/terminal/preview, and a full UI chat run against a mock OpenAI-compatible AI server with vision and parallel tool calls.
 - Needs your accounts or network to test live: **real Google OAuth sign-in and Gmail OAuth mailbox actions**, **real Gmail app-password connection and mailbox actions**, **live OpenRouter/Gemini calls** (your API key), **local Ollama** (your machine), and **real Pollinations image success**. The development VM could not reach `imap.gmail.com:993`, so app-password connections showed the network error clearly; the shared cloud IP was rate-limited by Pollinations in earlier checks, so image success is covered by mock tests. Real MCP client apps (Claude Desktop, Cursor, VS Code, Claude Code) were not launched here; their written config files and the MCP server itself were tested.
 - Real websites can change or block automation at any time (YouTube bot checks on cloud IPs, Cineby availability, Google sign-in, etc.).
-- Deploy files: `Dockerfile`, `.dockerignore`, and `render.yaml` were checked against Render's Docker and free-plan docs. The Docker image was not built in the development VM because Docker is not installed there; the production build and server start were run directly on the VM.
+- Render Free deploy: the included `Dockerfile` builds on Render's build service and the app runs on a free 512 MB instance. Checked on the live service: `/health` returns 200; login returns 200 with the access key and 401 without it; MCP over HTTPS lists all 48 tools, and `computer_status`, `browser_navigate`, `browser_observe`, and `browser_screenshot` work with Chromium (on example.com); the web UI logs in, shows the Activity tab and the live browser card, and has no console errors. The Docker image was not built in the development VM because Docker is not installed there; the build and server start steps were run directly on the VM.
