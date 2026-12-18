@@ -5,7 +5,7 @@ import { chromium, type BrowserContext, type CDPSession, type Locator, type Page
 import { DOWNLOADS_DIR, OUTPUTS_DIR, PROFILE_DIR, UPLOADS_DIR, WORKSPACE_DIR, relativeToRoot } from './config';
 import type { BrowserFrame, BrowserLogEvent, BrowserState, BrowserTab } from '../shared/types';
 
-export const VIEWPORT = { width: 1440, height: 900 };
+export const VIEWPORT = { width: 1024, height: 640 };
 export const SEARCH_ENGINES = ['duckduckgo', 'google', 'bing', 'youtube', 'news'] as const;
 export type SearchEngine = (typeof SEARCH_ENGINES)[number];
 
@@ -938,14 +938,15 @@ export class BrowserManager {
       this.opts.onFrame?.(frame);
     });
     try {
-      // Smaller frames (1024x640, quality 45) at a lower frame rate use much less
-      // CPU on a small free instance, so watching the live view never slows the page.
+      // Small frames at a low frame rate use much less CPU on a small free
+      // instance, so watching the live view does not slow the page. The live
+      // view only needs about 5 frames per second anyway.
       await cdp.send('Page.startScreencast', {
         format: 'jpeg',
-        quality: 45,
+        quality: 38,
         maxWidth: 1024,
         maxHeight: 640,
-        everyNthFrame: 3,
+        everyNthFrame: 10,
       });
     } catch {
       if (this.activeCdp === cdp) {
@@ -1118,7 +1119,7 @@ export class BrowserManager {
       return;
     }
     if (!/(^|\.)(youtube\.com|google\.[a-z]{2,3}(\.[a-z]{2})?)$/.test(host)) return;
-    const deadline = Date.now() + 1100;
+    const deadline = Date.now() + 800;
     try {
       while (Date.now() < deadline) {
         if (page.isClosed()) return;
@@ -1164,7 +1165,7 @@ export class BrowserManager {
       // Wait only for the server to answer (commit), up to 4 s. Slow pages keep
       // loading in the background, and the live view shows them as they paint,
       // so one page never blocks for many seconds on a small free host.
-      await page.goto(safe, { waitUntil: 'commit', timeout: 4000 });
+      await page.goto(safe, { waitUntil: 'commit', timeout: 3000 });
     } catch (err) {
       const raw = shortError(err);
       if ((err as any)?.name === 'TimeoutError' || /Timeout \d+ms exceeded/i.test(raw)) {
@@ -1177,10 +1178,17 @@ export class BrowserManager {
     }
     // Give the page a short moment to show its first content. The whole wait
     // stays near 5 s even on a slow host, and much less when the page is local.
-    const remaining = Math.max(400, Math.min(2000, 5200 - (Date.now() - startedAt)));
+    const remaining = Math.max(350, Math.min(1500, 4300 - (Date.now() - startedAt)));
     await this.waitForContent(page, remaining);
     await this.dismissConsent(page);
-    this.loadingPages.delete(page);
+    // If the page is still loading, keep the loading flag until it finishes
+    // (the event handlers clear it), with a safety timer so it never sticks.
+    if (this.loadingPages.has(page) && !page.isClosed()) {
+      const timer = setTimeout(() => {
+        if (this.loadingPages.delete(page)) this.emitState();
+      }, 15000);
+      timer.unref?.();
+    }
     this.emitState();
     this.refreshTitleSoon(page);
     return { url: page.url(), timedOut };

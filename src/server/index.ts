@@ -1102,8 +1102,8 @@ io.on('connection', (socket) => {
           const tab = state?.tabs.find((item) => item.active);
           const rawTitle = tab?.title || '';
           const loadingTitle = !rawTitle || /^Loading\s/i.test(rawTitle);
-          const title = loadingTitle ? quickOpen.label : rawTitle;
-          const finalUrl = tab?.url || nav.url || quickOpen.url;
+          const title = nav.timedOut || loadingTitle ? quickOpen.label : rawTitle;
+          const finalUrl = nav.timedOut ? quickOpen.url : nav.url || tab?.url || quickOpen.url;
           const stillLoading = tab?.loading || loadingTitle || nav.timedOut ? ' The page is still loading, so it may fill in over the next few seconds.' : '';
           socket.emit('chat:done', {
             chatId,
