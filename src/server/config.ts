@@ -14,13 +14,14 @@ export const DOWNLOADS_DIR = path.join(DATA_DIR, 'downloads');
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const WORKSPACE_DIR = path.join(DATA_DIR, 'workspace');
 export const WORKSPACE_TMP_DIR = path.join(WORKSPACE_DIR, '.tmp');
+export const MEMORY_DIR = path.join(DATA_DIR, 'memory');
 export const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 export const GMAIL_TOKEN_PATH = path.join(DATA_DIR, 'gmail-token.json');
 export const GMAIL_APP_PASSWORD_PATH = path.join(DATA_DIR, 'gmail-app-password.json');
 export const ACCESS_KEY_PATH = path.join(DATA_DIR, 'access-key.txt');
 export const APP_VERSION = '1.2.0';
 
-for (const dir of [DATA_DIR, PROFILE_DIR, MCP_PROFILE_DIR, OUTPUTS_DIR, DOWNLOADS_DIR, UPLOADS_DIR, WORKSPACE_DIR, WORKSPACE_TMP_DIR]) {
+for (const dir of [DATA_DIR, PROFILE_DIR, MCP_PROFILE_DIR, OUTPUTS_DIR, DOWNLOADS_DIR, UPLOADS_DIR, WORKSPACE_DIR, WORKSPACE_TMP_DIR, MEMORY_DIR]) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
@@ -39,10 +40,19 @@ export interface GmailCredentials {
   clientSecret: string;
 }
 
+/** External long-term memory: the user's mcp.gd account (MCP over SSE). */
+export interface MemoryConfig {
+  mcpGdUrl: string;
+  mcpGdToken: string;
+}
+
 export interface StoredConfig {
   ai: AIConfig;
   gmail: GmailCredentials;
+  memory: MemoryConfig;
 }
+
+export const DEFAULT_MCP_GD_URL = 'https://mcp.gd/mcp/sse';
 
 // Built-in free AI: public keyless relays with tool calling. No signup and no API key.
 const DEFAULT_AI: AIConfig = {
@@ -59,6 +69,8 @@ function defaultConfig(): StoredConfig {
   return {
     ai: { ...DEFAULT_AI },
     gmail: { clientId: '', clientSecret: '' },
+    // Empty URL means: use MCP_GD_URL when set, otherwise DEFAULT_MCP_GD_URL.
+    memory: { mcpGdUrl: '', mcpGdToken: '' },
   };
 }
 
@@ -88,7 +100,14 @@ function loadConfig(): StoredConfig {
     clientId: typeof raw.gmail?.clientId === 'string' ? raw.gmail.clientId : '',
     clientSecret: typeof raw.gmail?.clientSecret === 'string' ? raw.gmail.clientSecret : '',
   };
-  return { ai, gmail };
+  const memory = {
+    mcpGdUrl:
+      typeof raw.memory?.mcpGdUrl === 'string' && /^https?:\/\//.test(raw.memory.mcpGdUrl.trim())
+        ? raw.memory.mcpGdUrl.trim()
+        : base.memory.mcpGdUrl,
+    mcpGdToken: typeof raw.memory?.mcpGdToken === 'string' ? raw.memory.mcpGdToken : '',
+  };
+  return { ai, gmail, memory };
 }
 
 export function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
@@ -130,6 +149,31 @@ export function updateGmailCredentials(patch: Partial<GmailCredentials>): GmailC
   config.gmail = { ...config.gmail, ...patch };
   persistConfig();
   return config.gmail;
+}
+
+export function updateMemoryConfig(patch: Partial<MemoryConfig>): MemoryConfig {
+  config.memory = { ...config.memory, ...patch };
+  persistConfig();
+  return config.memory;
+}
+
+/**
+ * Effective mcp.gd settings: values saved in Settings win, then environment
+ * variables (MCP_GD_URL / MCP_GD_TOKEN) for headless deployments.
+ */
+export function getMemoryConfig(): MemoryConfig {
+  const envUrl = (process.env.MCP_GD_URL || '').trim();
+  const envToken = (process.env.MCP_GD_TOKEN || '').trim();
+  return {
+    mcpGdUrl:
+      (config.memory.mcpGdUrl && config.memory.mcpGdUrl.trim()) ||
+      (envUrl && /^https?:\/\//.test(envUrl) ? envUrl : DEFAULT_MCP_GD_URL),
+    mcpGdToken: config.memory.mcpGdToken.trim() || envToken,
+  };
+}
+
+export function hasMemoryToken(): boolean {
+  return Boolean(getMemoryConfig().mcpGdToken);
 }
 
 /**

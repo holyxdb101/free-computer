@@ -2,21 +2,30 @@
 //
 // The Free Computer backend (Express, Socket.IO, Playwright Chromium, sandbox
 // terminal, Gmail) needs Node and a real browser, so it cannot run on Workers.
-// It runs on Render (https://free-computer.onrender.com). This Worker serves the
-// built web UI from static assets and forwards the backend routes (API, MCP,
-// Socket.IO, health, previews, Google OAuth callback) to that server.
+// It runs on Render (several free accounts work together): this Worker serves
+// the built web UI from static assets, forwards the backend routes (API, MCP,
+// Socket.IO, health, previews, Google OAuth callback) to the active backend,
+// and switches to a warm standby backend automatically when the active one is
+// unhealthy (for example during a deploy or restart). It also stores the cloud
+// backup in this site's R2 bucket (binding FILES).
 
-const DEFAULT_UPSTREAM = 'https://free-computer.onrender.com';
+const DEFAULT_LEADER = 'fc2';
+// Warm backends first (kept awake by the keep-alive pinger), the original one last.
+const DEFAULT_BACKENDS = [
+  { id: 'fc2', url: 'https://free-computer-2.onrender.com' },
+  { id: 'fc3', url: 'https://free-computer-3.onrender.com' },
+  { id: 'fc1', url: 'https://free-computer.onrender.com' },
+];
 
 // ---------------------------------------------------------------- Cloud backup
-// The Node app saves settings, Gmail tokens, workspace files, uploads and
-// outputs here through /sync, so they survive restarts and redeploys of a free
-// host. Data lives in this site's R2 bucket (binding FILES). Every request must
-// carry the app access key in a Bearer Authorization header; the key is stored
-// as the Worker secret SYNC_KEY.
+// The Node app saves settings, Gmail tokens, memory, workspace files, uploads
+// and outputs here through /sync, so they survive restarts and redeploys of a
+// free host. Every request must carry the app access key in a Bearer
+// Authorization header; the key is stored as the Worker secret SYNC_KEY.
 const SNAPSHOT_KEY = 'free-computer/latest.json';
 const BACKUP_PREFIX = 'free-computer/backup-';
 const BACKUP_KEEP = 5;
+const LEADER_KEY = 'free-computer/leader.json';
 const MAX_SNAPSHOT_BYTES = 24 * 1024 * 1024;
 
 function jsonResponse(data, status = 200) {
@@ -52,6 +61,12 @@ async function handleSync(request, env, url) {
   }
   if (!isSyncAuthorized(request, env)) {
     return jsonResponse({ error: 'Unauthorized.' }, 401);
+  }
+
+  if (url.pathname === '/sync/leader' && request.method === 'GET') {
+    const backends = backendList(env);
+    const leader = await getLeaderId(env, backends);
+    return jsonResponse({ ok: true, leader, backends: backends.map((item) => item.id) });
   }
 
   if (url.pathname === '/sync/status' && request.method === 'GET') {
@@ -109,8 +124,121 @@ async function handleSync(request, env, url) {
   return jsonResponse({ error: 'Method not allowed.' }, 405);
 }
 
-function upstreamBase(env) {
-  return String((env && env.UPSTREAM_URL) || DEFAULT_UPSTREAM).replace(/\/+$/, '');
+// ------------------------------------------------------------- Backend pool
+// Authored order: env.UPSTREAM_URL (local dev) -> env.BACKENDS (JSON) -> default pool.
+function backendList(env) {
+  if (env && env.UPSTREAM_URL) {
+    return [{ id: 'upstream', url: String(env.UPSTREAM_URL).replace(/\/+$/, '') }];
+  }
+  if (env && env.BACKENDS) {
+    try {
+      const parsed = JSON.parse(String(env.BACKENDS));
+      if (Array.isArray(parsed)) {
+        const list = parsed
+          .filter((item) => item && typeof item.url === 'string' && /^https?:\/\//.test(item.url))
+          .map((item) => ({ id: String(item.id || item.url), url: String(item.url).replace(/\/+$/, '') }));
+        if (list.length) return list;
+      }
+    } catch {
+      // Fall through to the default pool.
+    }
+  }
+  return DEFAULT_BACKENDS;
+}
+
+const healthCache = new Map();
+let leaderCache = { id: null, backendsKey: '', at: 0 };
+const HEALTH_TTL_MS = 15_000;
+const LEADER_TTL_MS = 10_000;
+
+function backendsKeyOf(backends) {
+  return backends.map((item) => `${item.id}=${item.url}`).join(',');
+}
+
+async function getLeaderId(env, backends) {
+  if (backends.length === 1) return backends[0].id;
+  const key = backendsKeyOf(backends);
+  const now = Date.now();
+  if (leaderCache.id && leaderCache.backendsKey === key && now - leaderCache.at < LEADER_TTL_MS && backends.some((item) => item.id === leaderCache.id)) {
+    return leaderCache.id;
+  }
+  let leader = '';
+  try {
+    if (env && env.FILES) {
+      const object = await env.FILES.get(LEADER_KEY);
+      if (object) {
+        const data = JSON.parse(await object.text());
+        if (data && typeof data.id === 'string' && backends.some((item) => item.id === data.id)) leader = data.id;
+      }
+    }
+  } catch {
+    // Fall back to the first backend in the list.
+  }
+  if (!leader) leader = backends[0].id;
+  leaderCache = { id: leader, backendsKey: key, at: now };
+  return leader;
+}
+
+async function setLeaderId(env, id, backends) {
+  leaderCache = { id, backendsKey: backends ? backendsKeyOf(backends) : '', at: Date.now() };
+  try {
+    if (env && env.FILES) {
+      await env.FILES.put(LEADER_KEY, JSON.stringify({ id, at: new Date().toISOString() }));
+    }
+  } catch {
+    // Leader record is best effort; routing still uses the in-memory choice.
+  }
+}
+
+async function probeBackend(backend) {
+  if (backend.id === 'upstream') return true;
+  const now = Date.now();
+  const cached = healthCache.get(backend.url);
+  if (cached && now - cached.at < HEALTH_TTL_MS) return cached.ok;
+  let ok = false;
+  try {
+    const res = await fetch(`${backend.url}/health`, {
+      signal: AbortSignal.timeout(4000),
+      headers: { 'cache-control': 'no-cache' },
+    });
+    ok = res.status === 200;
+    try {
+      await res.body?.cancel();
+    } catch {
+      // Body already closed.
+    }
+  } catch {
+    ok = false;
+  }
+  healthCache.set(backend.url, { ok, at: Date.now() });
+  return ok;
+}
+
+function markBackend(backend, ok) {
+  healthCache.set(backend.url, { ok, at: Date.now() });
+}
+
+// Pick the active (leader) backend if it is healthy; otherwise the first healthy
+// standby. The choice is saved in R2 so every Worker isolate and the backend
+// snapshot writer agree on which backend is active.
+async function pickBackends(env, preferred) {
+  const backends = backendList(env);
+  if (backends.length === 1) return { candidates: backends, leaderId: backends[0].id, backends };
+  const leaderId = preferred || (await getLeaderId(env, backends));
+  const ordered = [
+    ...backends.filter((item) => item.id === leaderId),
+    ...backends.filter((item) => item.id !== leaderId),
+  ];
+  for (let i = 0; i < ordered.length; i++) {
+    if (await probeBackend(ordered[i])) {
+      if (ordered[i].id !== leaderId) await setLeaderId(env, ordered[i].id, backends);
+      const candidates = [...ordered.slice(i), ...ordered.slice(0, i)];
+      return { candidates, leaderId: ordered[i].id, backends };
+    }
+  }
+  // Nothing answered the quick health check: the current leader may simply be
+  // waking up, so try it first and the rest after it.
+  return { candidates: ordered, leaderId, backends };
 }
 
 function isBackendPath(pathname) {
@@ -145,6 +273,10 @@ function forwardedHeaders(request, url) {
   return headers;
 }
 
+function targetUrl(base, incomingUrl) {
+  return new URL(incomingUrl.pathname + incomingUrl.search, `${base.replace(/\/+$/, '')}/`);
+}
+
 async function proxyWebSocket(request, target, incomingUrl) {
   // Keep the WebSocket handshake headers (Upgrade, Sec-WebSocket-*) for the upstream request.
   const upgradeHeaders = new Headers(request.headers);
@@ -164,6 +296,11 @@ async function proxyWebSocket(request, target, incomingUrl) {
   }
   const upstream = upstreamResponse.webSocket;
   if (!upstream) {
+    try {
+      await upstreamResponse.body?.cancel();
+    } catch {
+      // Ignore.
+    }
     return new Response('The app server did not accept the WebSocket connection.', { status: 502 });
   }
   const pair = new WebSocketPair();
@@ -203,49 +340,91 @@ async function proxyWebSocket(request, target, incomingUrl) {
 }
 
 async function proxy(request, env, url) {
-  const target = new URL(url.pathname + url.search, upstreamBase(env));
+  const { candidates, leaderId, backends } = await pickBackends(env);
   const isWebSocket = String(request.headers.get('upgrade') || '').toLowerCase() === 'websocket';
 
   if (isWebSocket) {
-    return proxyWebSocket(request, target, url);
+    let lastError = null;
+    for (const backend of candidates) {
+      const response = await proxyWebSocket(request, targetUrl(backend.url, url), url);
+      if (response.status === 101) {
+        markBackend(backend, true);
+        if (backend.id !== leaderId) await setLeaderId(env, backend.id, backends);
+        return response;
+      }
+      markBackend(backend, false);
+      lastError = response;
+    }
+    return lastError || new Response('No app server is available right now.', { status: 502 });
   }
 
-  const init = {
-    method: request.method,
-    headers: forwardedHeaders(request, url),
-    redirect: 'manual',
-  };
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    init.body = request.body;
+  const method = request.method;
+  const hasBody = method !== 'GET' && method !== 'HEAD';
+  const bodyBuffer = hasBody ? await request.arrayBuffer() : undefined;
+  let lastNetworkError = null;
+  let lastResponse = null;
+
+  for (let index = 0; index < candidates.length; index++) {
+    const backend = candidates[index];
+    const isLast = index === candidates.length - 1;
+    let response;
+    try {
+      response = await fetch(targetUrl(backend.url, url).toString(), {
+        method,
+        headers: forwardedHeaders(request, url),
+        redirect: 'manual',
+        body: hasBody ? bodyBuffer : undefined,
+      });
+    } catch (error) {
+      markBackend(backend, false);
+      lastNetworkError = error;
+      continue;
+    }
+    // A 502/503/504 from the edge usually means the instance is asleep, restarting
+    // or failed. Try the next backend right away and remember this one as unhealthy.
+    if ((response.status === 502 || response.status === 503 || response.status === 504) && !isLast) {
+      markBackend(backend, false);
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore.
+      }
+      lastResponse = null;
+      continue;
+    }
+    if (response.status < 500) markBackend(backend, true);
+    if (backend.id !== leaderId) await setLeaderId(env, backend.id, backends);
+    const headers = new Headers(response.headers);
+    headers.delete('connection');
+    headers.delete('keep-alive');
+    headers.delete('transfer-encoding');
+    headers.delete('upgrade');
+    headers.set('x-fc-backend', backend.id);
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
   }
 
-  let response;
-  try {
-    response = await fetch(target.toString(), init);
-  } catch (error) {
+  if (lastNetworkError) {
     const sleeping = 'The Free Computer server may be waking up. Wait about a minute and try again.';
     return new Response(
-      JSON.stringify({ error: `${sleeping} (${error && error.message ? error.message : 'network error'})` }),
+      JSON.stringify({ error: `${sleeping} (${lastNetworkError && lastNetworkError.message ? lastNetworkError.message : 'network error'})` }),
       { status: 502, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } },
     );
   }
-
-  const headers = new Headers(response.headers);
-  headers.delete('connection');
-  headers.delete('keep-alive');
-  headers.delete('transfer-encoding');
-  headers.delete('upgrade');
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
+  if (lastResponse) return lastResponse;
+  return new Response(JSON.stringify({ error: 'All Free Computer backends are restarting. Try again in a moment.' }), {
+    status: 503,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
   });
 }
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === '/sync' || url.pathname === '/sync/status') {
+    if (url.pathname === '/sync' || url.pathname === '/sync/status' || url.pathname === '/sync/leader') {
       return handleSync(request, env, url);
     }
     if (isBackendPath(url.pathname)) {

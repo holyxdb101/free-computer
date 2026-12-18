@@ -22,9 +22,23 @@ export interface GmailStatusPublic {
   error?: string;
 }
 
+export interface MemoryStatusPublic {
+  builtinCount: number;
+  mcpGd: {
+    url: string;
+    hasToken: boolean;
+    connected: boolean;
+    toolCount: number;
+    tools: string[];
+    error: string | null;
+    lastSyncAt: string | null;
+  };
+}
+
 export interface StatusResponse {
   ai: AISettingsPublic;
   gmail: GmailStatusPublic;
+  memory?: MemoryStatusPublic;
   toolCount: number;
   toolCounts: Record<string, number>;
   toolNames: string[];

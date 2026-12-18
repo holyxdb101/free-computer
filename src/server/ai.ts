@@ -1,4 +1,6 @@
 import { normalizeBaseUrl, type AIConfig } from './config';
+import { memoryPromptBlock } from './memory';
+import { mcpGdPromptBlock } from './mcp-gd';
 import type { AIProvider, ChatHistoryItem, ToolImage } from '../shared/types';
 import type { ToolRegistry, ToolResult } from './tools';
 
@@ -589,7 +591,8 @@ export async function runAgent(options: AgentOptions): Promise<string> {
   assertAiReady(ai);
   const maxSteps = Math.min(100, Math.max(1, Math.round(Number(ai.maxSteps) || 30)));
   const tools = registry.openAiTools();
-  const messages: OAIMessage[] = [{ role: 'system', content: buildSystemPrompt() }];
+  const systemContent = [buildSystemPrompt(), memoryPromptBlock(), mcpGdPromptBlock()].filter(Boolean).join('\n\n');
+  const messages: OAIMessage[] = [{ role: 'system', content: systemContent }];
 
   const history = Array.isArray(options.history) ? options.history.slice(-16) : [];
   for (const item of history) {

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Bot,
+  Brain,
   Check,
   Copy,
+  Database,
   ExternalLink,
   Eye,
   EyeOff,
@@ -12,10 +14,12 @@ import {
   Mail,
   Plug,
   RefreshCw,
+  Save,
   Server,
   ShieldCheck,
   Sparkles,
   Terminal,
+  Trash2,
   X,
   Zap,
 } from 'lucide-react';
@@ -105,6 +109,14 @@ interface AiForm {
   temperature: number;
 }
 
+interface MemoryNote {
+  id: string;
+  text: string;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface SettingsPanelProps {
   open: boolean;
   initialTab: SettingsTab;
@@ -170,8 +182,17 @@ export function SettingsPanel({
   const [showKey, setShowKey] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
 
+  // Memory tab
+  const [memoryItems, setMemoryItems] = useState<MemoryNote[]>([]);
+  const [memoryListBusy, setMemoryListBusy] = useState(false);
+  const [memoryToken, setMemoryToken] = useState('');
+  const [showMemoryToken, setShowMemoryToken] = useState(false);
+  const [memoryBusy, setMemoryBusy] = useState(false);
+  const [memoryError, setMemoryError] = useState('');
+
   const savedAi = status?.ai;
   const savedGmail = status?.gmail;
+  const savedMcpGd = status?.memory?.mcpGd;
   const gmailConnected = Boolean(savedGmail?.connected);
   const preset = PRESETS[aiForm.provider];
   const savedSameEndpoint = Boolean(
@@ -209,6 +230,9 @@ export function SettingsPanel({
       setModelsNote('');
       setShowApiKey(false);
       setShowSecret(false);
+      setMemoryToken('');
+      setMemoryError('');
+      setShowMemoryToken(false);
       void refreshStatus();
     } else {
       stopWaiting();
@@ -229,6 +253,74 @@ export function SettingsPanel({
   useEffect(() => {
     return () => clearPoll();
   }, []);
+
+  // Load saved memories whenever the Memory tab is opened.
+  useEffect(() => {
+    if (!open || tab !== 'memory') return undefined;
+    let cancelled = false;
+    setMemoryListBusy(true);
+    api<{ memories: MemoryNote[] }>('/api/memory')
+      .then((data) => {
+        if (!cancelled) setMemoryItems(Array.isArray(data.memories) ? data.memories : []);
+      })
+      .catch(() => {
+        if (!cancelled) setMemoryItems([]);
+      })
+      .finally(() => {
+        if (!cancelled) setMemoryListBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab]);
+
+  async function loadMemories(): Promise<void> {
+    setMemoryListBusy(true);
+    try {
+      const data = await api<{ memories: MemoryNote[] }>('/api/memory');
+      setMemoryItems(Array.isArray(data.memories) ? data.memories : []);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not load memories.', 'error');
+    } finally {
+      setMemoryListBusy(false);
+    }
+  }
+
+  async function handleDeleteMemory(id: string): Promise<void> {
+    try {
+      await api('/api/memory/delete', { method: 'POST', body: { id } });
+      setMemoryItems((items) => items.filter((item) => item.id !== id));
+      void refreshStatus();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not delete the memory.', 'error');
+    }
+  }
+
+  async function handleSaveMemoryToken(clear: boolean): Promise<void> {
+    if (!clear && !memoryToken.trim()) {
+      setMemoryError('Paste your mcp.gd API token first.');
+      return;
+    }
+    setMemoryBusy(true);
+    setMemoryError('');
+    try {
+      const result = await api<{ mcpGd: { connected: boolean; toolCount: number; error: string | null } }>('/api/settings/memory', {
+        method: 'PUT',
+        body: clear ? { clearToken: true } : { token: memoryToken.trim() },
+      });
+      setMemoryToken('');
+      void refreshStatus();
+      if (clear) notify('mcp.gd token removed.', 'info');
+      else if (result.mcpGd?.connected) notify(`mcp.gd connected · ${result.mcpGd.toolCount} memory tools added.`, 'success');
+      else notify(result.mcpGd?.error || 'Token saved, but mcp.gd did not connect.', 'error');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not save the token.';
+      setMemoryError(message);
+      notify(message, 'error');
+    } finally {
+      setMemoryBusy(false);
+    }
+  }
 
   // Hydrate AI fields from server status until the user edits the form.
   useEffect(() => {
@@ -694,6 +786,16 @@ export function SettingsPanel({
           >
             <Mail size={15} /> Gmail
             {gmailConnected && <span className="tab-ok-dot" aria-label="Connected" />}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'memory'}
+            className={tab === 'memory' ? 'active' : ''}
+            onClick={() => setTab('memory')}
+          >
+            <Brain size={15} /> Memory
+            {savedMcpGd?.connected && <span className="tab-ok-dot" aria-label="Connected" />}
           </button>
           <button
             type="button"
@@ -1224,6 +1326,148 @@ export function SettingsPanel({
                 )}
               </div>
               </details>
+            </div>
+          )}
+
+          {tab === 'memory' && (
+            <div className="settings-section">
+              <div className="section-intro">
+                <h3>Long-term memory</h3>
+                <p>
+                  The AI saves short notes here when you ask it to remember something. Every new chat starts with these
+                  notes, and they are saved with your cloud backup. The <strong>mcp.gd</strong> card below connects your
+                  own cloud memory account for larger files.
+                </p>
+              </div>
+
+              <div className="memory-list-head">
+                <strong>Saved notes{memoryItems.length ? ` (${memoryItems.length})` : ''}</strong>
+                <button type="button" className="btn btn-ghost btn-small" onClick={() => void loadMemories()} disabled={memoryListBusy}>
+                  {memoryListBusy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} Refresh
+                </button>
+              </div>
+              {memoryItems.length === 0 ? (
+                <p className="field-hint">
+                  {memoryListBusy
+                    ? 'Loading…'
+                    : 'No saved memories yet. In chat, say “Remember that…” and the AI saves a note here.'}
+                </p>
+              ) : (
+                <ul className="memory-list">
+                  {memoryItems.map((item) => (
+                    <li key={item.id} className="memory-item">
+                      <div className="memory-copy">
+                        <p>{item.text}</p>
+                        <span className="memory-meta">
+                          {item.updatedAt.slice(0, 10)}
+                          {item.tags.length ? ` · ${item.tags.join(', ')}` : ''}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        onClick={() => void handleDeleteMemory(item.id)}
+                        aria-label={`Delete memory ${item.id}`}
+                        title="Delete memory"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="memory-gd-card">
+                <div className="gmail-quick-head">
+                  <span className="gmail-quick-icon">
+                    <Database size={17} />
+                  </span>
+                  <div>
+                    <strong>mcp.gd cloud memory</strong>
+                    <span>Optional · free account at mcp.gd · 10 GB free</span>
+                  </div>
+                </div>
+                <p className="field-hint">
+                  Give the AI its own cloud memory files on mcp.gd. Create a free API token at mcp.gd → Dashboard → API
+                  Tokens, then paste it here. The token stays on this server and in your cloud backup.
+                </p>
+                <a className="key-link" href="https://mcp.gd/login" target="_blank" rel="noopener noreferrer">
+                  Open the mcp.gd dashboard <ExternalLink size={13} />
+                </a>
+                {savedMcpGd?.connected ? (
+                  <div className="connected-card">
+                    <span className="connected-icon">
+                      <Check size={17} />
+                    </span>
+                    <div className="connected-copy">
+                      <strong>mcp.gd is connected</strong>
+                      <span>{savedMcpGd.toolCount} memory tools added to the AI</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-small"
+                      onClick={() => void handleSaveMemoryToken(true)}
+                      disabled={memoryBusy}
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                ) : (
+                  savedMcpGd?.hasToken &&
+                  savedMcpGd?.error && (
+                    <div className="settings-error" role="alert">
+                      {savedMcpGd.error}
+                    </div>
+                  )
+                )}
+                {!savedMcpGd?.connected && (
+                  <>
+                    <div className="field">
+                      <label htmlFor="memory-gd-token">mcp.gd API token</label>
+                      <div className="secret-input">
+                        <input
+                          id="memory-gd-token"
+                          className="settings-input"
+                          type={showMemoryToken ? 'text' : 'password'}
+                          value={memoryToken}
+                          onChange={(event) => {
+                            setMemoryToken(event.target.value);
+                            if (memoryError) setMemoryError('');
+                          }}
+                          placeholder={savedMcpGd?.hasToken ? 'Paste a new token to replace the saved one' : 'Paste your mcp.gd API token'}
+                          spellCheck={false}
+                          autoComplete="off"
+                        />
+                        <button
+                          type="button"
+                          className="secret-toggle"
+                          onClick={() => setShowMemoryToken((value) => !value)}
+                          aria-label={showMemoryToken ? 'Hide token' : 'Show token'}
+                          title={showMemoryToken ? 'Hide token' : 'Show token'}
+                        >
+                          {showMemoryToken ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
+                    </div>
+                    {memoryError && (
+                      <div className="settings-error" role="alert">
+                        {memoryError}
+                      </div>
+                    )}
+                    <div className="settings-actions">
+                      <button type="button" className="btn btn-primary" onClick={() => void handleSaveMemoryToken(false)} disabled={memoryBusy}>
+                        {memoryBusy ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
+                        {memoryBusy ? 'Connecting…' : 'Save token & connect'}
+                      </button>
+                      {savedMcpGd?.hasToken && (
+                        <button type="button" className="btn btn-ghost" onClick={() => void handleSaveMemoryToken(true)} disabled={memoryBusy}>
+                          Remove token
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           )}
 

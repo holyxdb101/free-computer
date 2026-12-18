@@ -1,6 +1,6 @@
 import type { ToolImage } from '../shared/types';
 
-export type SettingsTab = 'ai' | 'gmail' | 'mcp';
+export type SettingsTab = 'ai' | 'gmail' | 'memory' | 'mcp';
 
 export interface UploadedFile {
   name: string;

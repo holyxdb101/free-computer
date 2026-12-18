@@ -8,6 +8,7 @@
     "build": "vite build",
     "start": "tsx src/server/index.ts",
     "dev": "tsx watch src/server/index.ts",
+    "pinger": "tsx src/server/pinger.ts",
     "mcp": "tsx src/server/stdio.ts",
     "mcp:connect": "tsx src/server/mcp-connect.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
@@ -15,6 +16,7 @@
     "setup": "playwright install chromium"
   },
   "dependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.5.0",
     "dotenv": "^18.0.10",
@@ -34,7 +36,6 @@
     "@fontsource-variable/bricolage-grotesque": "^5.3.2",
     "@fontsource-variable/instrument-sans": "^5.3.1",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
-    "@modelcontextprotocol/client": "^2.5.0",
     "@types/express": "^5.0.6",
     "@types/mailparser": "^3.9.0",
     "@types/multer": "^2.3.0",

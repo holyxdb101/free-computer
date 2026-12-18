@@ -34,6 +34,9 @@ import { ToolRegistry } from './tools';
 import { AgentAbortError, AgentConfigError, listModels, runAgent } from './ai';
 import { flushCloudSync, getCloudSyncStatus, startCloudSync } from './cloud-sync';
 import { createHttpMcpHandler } from './mcp';
+import { deleteMemory, listMemories, memoryCount } from './memory';
+import { buildRemoteMemoryTools, disconnectMemoryGd, getMemoryGdStatus, refreshMemoryGdTools, setMemoryGdToken } from './mcp-gd';
+import { startPeerKeepalive } from './keepalive';
 import {
   createPreviewLink,
   deleteWorkspacePath,
@@ -366,6 +369,7 @@ app.get('/api/status', async (req, res) => {
     const status: StatusResponse = {
       ai: toPublicAi(),
       gmail: await gmailPublicStatus(req),
+      memory: { builtinCount: memoryCount(), mcpGd: getMemoryGdStatus() },
       toolCount: registry.list().length,
       toolCounts: registry.countByCategory(),
       toolNames: registry.list().map((tool) => tool.name),
@@ -396,6 +400,46 @@ app.post('/api/sync/now', async (_req, res) => {
     return;
   }
   res.json({ ok: true, ...status });
+});
+
+// ---------------------------------------------------------------- Memory API
+async function syncMemoryTools(): Promise<void> {
+  await refreshMemoryGdTools();
+  registry.setRemoteTools(buildRemoteMemoryTools());
+}
+
+app.get('/api/memory', (_req, res) => {
+  try {
+    const memories = listMemories();
+    res.json({ memories, count: memories.length, mcpGd: getMemoryGdStatus() });
+  } catch (err) {
+    res.status(500).json({ error: cleanError(err) });
+  }
+});
+
+app.post('/api/memory/delete', (req, res) => {
+  const id = typeof req.body?.id === 'string' ? req.body.id : '';
+  if (!id) {
+    res.status(400).json({ error: 'Missing memory id.' });
+    return;
+  }
+  const deleted = deleteMemory(id);
+  res.json({ ok: deleted, deleted, count: memoryCount(), memories: listMemories() });
+});
+
+app.put('/api/settings/memory', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    if (body.clearToken === true) {
+      await setMemoryGdToken(null);
+    } else if (typeof body.token === 'string') {
+      await setMemoryGdToken(body.token);
+    }
+    registry.setRemoteTools(buildRemoteMemoryTools());
+    res.json({ ok: true, mcpGd: getMemoryGdStatus(), toolCount: registry.list().length });
+  } catch (err) {
+    res.status(500).json({ error: cleanError(err) });
+  }
 });
 
 const aiSettingsSchema = z.object({
@@ -1026,6 +1070,7 @@ async function shutdown(signal: string): Promise<void> {
   try {
     // Save the latest settings and files to the cloud backup before the instance stops.
     await Promise.race([flushCloudSync().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 3500))]);
+    await disconnectMemoryGd().catch(() => undefined);
     await mcpHandler.close().catch(() => undefined);
     io?.close();
     await new Promise<void>((resolve) => {
@@ -1057,4 +1102,6 @@ server.listen(PORT, HOST, () => {
   console.log(`  Tools:      ${registry.list().length} (${Object.entries(registry.countByCategory()).map(([k, v]) => `${v} ${k}`).join(', ')})`);
   console.log('');
   startCloudSync();
+  startPeerKeepalive();
+  void syncMemoryTools().catch(() => undefined);
 });

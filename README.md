@@ -27,9 +27,10 @@ Everything here runs on your own computer. There are no subscriptions and no pai
 - **AI that shows its work** — replies stream in as they are written, short plans appear before tool calls, and the **Activity** tab shows every action with its result, time, and duration. With vision on, the AI also gets an automatic screenshot after each browser action step. The browser pill shows what the AI is doing right now.
 - **Gmail integration** — search, read, send, reply, draft, label, archive, trash, and download attachments. **Sign in with Google** is the primary option (OAuth; one-time free Google Cloud setup, or set `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` on the server). A Google **app password** works with no Cloud project, and Gmail also works when you sign in inside the virtual browser.
 - **More browser senses** — snapshots include console errors and failed network requests, plus tools to read the console, inspect network requests, and find text on the page.
-- **48 tools** in total: 21 browser tools, 13 Gmail tools, 10 code tools, 2 creative tools, and 2 utility tools.
+- **52 tools** in total: 21 browser tools, 13 Gmail tools, 10 code tools, 2 creative tools, 2 utility tools, and 4 memory tools. Connected mcp.gd memory tools are added on top (`mcp_*`), for example 14 more.
 - **MCP server** — use the same browser, Gmail, coding workspace, terminal, and creative tools from any MCP client, either as a remote **Streamable HTTP** server at `/mcp` or as a **stdio** server (`npm run mcp`). One command writes the config for Claude Desktop, Cursor, VS Code, or Claude Code: `npm run mcp:connect -- --client all`.
-- **Cloud backup across sessions** — when `SYNC_URL` points to the Freebuff Sites Worker (set in `render.yaml`), settings, Gmail tokens, coding workspace files, uploads, and outputs are saved to the site's R2 bucket every few seconds and on shutdown, then restored on the next start. Daily backups are kept (last 5). Chat history is also kept in the browser.
+- **Cloud backup across sessions** — when `SYNC_URL` points to the Freebuff Sites Worker (set in `render.yaml`), settings, Gmail tokens, memory notes, coding workspace files, uploads, and outputs are saved to the site's R2 bucket every few seconds and on shutdown, then restored on the next start. Daily backups are kept (last 5). Chat history is also kept in the browser.
+- **Long-term memory** — built-in memory notes (`memory_save`, `memory_search`, `memory_list`, `memory_delete`) that are added to every new chat and saved with the cloud backup. Connect your own free **mcp.gd** cloud memory account (API token) to add its MCP memory tools to the agent as `mcp_*` tools. Manage both in **Settings → Memory**.
 
 ---
 
@@ -84,6 +85,16 @@ The app listens on `0.0.0.0` at the port in `PORT` (default `3000`). Mount a vol
 `render.yaml` also sets `SYNC_URL` to the published Freebuff Sites preview address, which turns on cloud backup for the Render server (see Configuration). Change `SYNC_URL` if you use a different address.
 
 Render sets `PORT` for the container (default `10000`), and the app uses it. Render builds the `Dockerfile` and checks `/health`.
+
+### Several free Render accounts working together
+
+One free Render instance sleeps after 15 idle minutes and restarts on every deploy. Free Computer can spread one app over four free Render workspaces so there is always a warm backend:
+
+- **App backends** — for example `free-computer-2` (`BACKEND_ID=fc2`) and `free-computer-3` (`BACKEND_ID=fc3`) on two workspaces, plus the original `free-computer` (`fc1`) as a last fallback. Each runs the same Docker image, shares the access key, and restores the latest cloud snapshot on start.
+- **Keep-alive pinger** — `free-computer-watch` on the fourth workspace runs `npm run pinger`: a tiny service that calls `/health` on `PING_URLS` every 4 minutes. The app backends ping the pinger back every 5 minutes (`PEER_URLS`). The warm backends and the pinger stay awake, so the app does not pay the ~50 second cold start.
+- **Worker gateway** — `sites/worker.js` keeps the pool (`BACKENDS`, default `fc2`, `fc3`, `fc1`) and the active backend id in R2 (`/sync/leader`). It sends API, MCP, Socket.IO and preview traffic to the active backend, caches `/health` results for 15 seconds, and switches to a warm standby on a network error or a 502/503/504. Every proxied response carries an `x-fc-backend` header for checking which backend answered.
+- **One writer** — only the active backend saves the cloud snapshot. With `BACKEND_ID` set, the other backends stay in stand-by (shown as `role` in `/api/sync/status`) and skip the push. When a standby takes over, it first merges the newest snapshot from R2, then saves.
+- **Limits** — each workspace runs one always-on service, which fits Render's 750 free instance hours per month. The original workspace may also run other services, so `fc1` is not kept awake on purpose; it stays a cold fallback.
 
 Render Free limits (checked December 2026): 512 MB memory, 0.1 CPU, sleep after 15 idle minutes, and no persistent disk, so `.data` resets on every restart or deploy. Light pages work, but Chromium can be slow or crash on heavy sites. Use it for a demo only. For always-on use with saved data, use a small VM with a mounted volume (for example Oracle Cloud Always Free, which asks for a card).
 
@@ -281,7 +292,7 @@ MCP tools return text and, for screenshots/generated images, MCP image content. 
 
 ---
 
-## Tools (48)
+## Tools (52)
 
 **Browser (21)**
 
@@ -311,6 +322,14 @@ Highlights: `file_write` creates or overwrites a file and can append; `file_edit
 `get_current_time` — current time in any IANA timezone.
 `computer_status` — one overview of the virtual computer: open browser tabs and active page, Gmail connection, AI model, workspace size, host details, memory, uptime, and available tools. Handy for MCP clients and for asking "what is the computer doing?".
 
+**Memory (4)**
+
+`memory_save` · `memory_search` · `memory_list` · `memory_delete`
+
+Built-in long-term memory stored in `.data/memory/memories.json` (cloud-backed). Saved notes are added to the system prompt at the start of every chat, so the AI remembers the user, their preferences, projects, and earlier results in new sessions. The agent saves notes itself when the user asks it to remember something, or through `memory_save`. Duplicate notes are merged, and notes can be updated by id.
+
+When **mcp.gd** is connected (Settings → Memory, or `MCP_GD_TOKEN`), the account's MCP memory tools are listed live and exposed to the agent as `mcp_<tool>` (for example `mcp_store_text`, `mcp_get_file`). Tool count grows with the number of tools mcp.gd reports (the site lists 14).
+
 ---
 
 ## Configuration
@@ -326,7 +345,12 @@ Copy `.env.example` to `.env` and edit as needed. All variables are optional.
 | `HEADLESS` | headless (`true`) | Set to `false` to show the Chromium window on your desktop. |
 | `BROWSER_CHANNEL` | `chromium` | Browser channel to launch: `chromium`, `chrome`, or `msedge`. |
 | `DATA_DIR` | `.data` | Folder for config, tokens, browser profiles, uploads, outputs, downloads, and the coding workspace. |
-| `SYNC_URL` | none | Base URL of the Freebuff Sites Worker that stores cloud backups (`/sync`). When set, settings, Gmail tokens, workspace files, uploads, and outputs are saved to the site's R2 bucket and restored on start. The Worker checks the app access key (Worker secret `SYNC_KEY`). |
+| `SYNC_URL` | none | Base URL of the Freebuff Sites Worker that stores cloud backups (`/sync`). When set, settings, Gmail tokens, memory, workspace files, uploads, and outputs are saved to the site's R2 bucket and restored on start. The Worker checks the app access key (Worker secret `SYNC_KEY`). |
+| `MCP_GD_TOKEN` | none | Optional mcp.gd API token (mcp.gd → Dashboard → API Tokens) for the cloud memory tools. A token saved in Settings → Memory overrides it. |
+| `MCP_GD_URL` | `https://mcp.gd/mcp/sse` | Optional override for the mcp.gd MCP-over-SSE address used when no URL is saved in Settings. |
+| `BACKEND_ID` | none | Instance id on multi-backend deployments (for example `fc2`). Only the backend the Worker names as leader saves the cloud snapshot; others stay warm stand-bys. Leave unset for local or single-instance use. |
+| `PEER_URLS` | none | Comma-separated URLs pinged every 5 minutes (`/health`, `PEER_INTERVAL_MS` to change) so the keep-alive pinger stays awake. |
+| `PING_URLS` | none | Used by `npm run pinger`: comma-separated backend base URLs to ping every 4 minutes (`PING_INTERVAL_MS` to change). |
 | `BROWSER_UA` | desktop Chrome UA | Optional user-agent override for the virtual browser. |
 | `POLLINATIONS_IMAGE_BASE_URL` | `https://image.pollinations.ai` | Override for the image API base URL (used by tests/mocks). |
 | `GOOGLE_CLIENT_ID` | none | Optional preconfigured OAuth Client ID for **Sign in with Google**. Aliases: `GMAIL_CLIENT_ID`. Saved credentials in Settings override it. |
@@ -338,6 +362,7 @@ Files in `.data/`:
 - `gmail-token.json` — Gmail OAuth tokens, written after you connect Gmail with OAuth.
 - `gmail-app-password.json` — Gmail address and app password, written after you connect with an app password (owner-only permissions).
 - `workspace/` — coding sandbox files, with `workspace/.tmp` for temporary terminal files. HTML preview links serve files from this folder.
+- `memory/memories.json` — built-in long-term memory notes.
 - `access-key.txt` — generated access key.
 - `browser-profile/` and `browser-profile-mcp/` — Chromium cookies, logins and cache.
 - `uploads/`, `outputs/`, `downloads/` — user files and results.
@@ -367,6 +392,7 @@ Files in `.data/`:
 | `npm start` | Starts the app and MCP HTTP server (needs `npm run build` first for the web UI). |
 | `npm run dev` | Starts the server with auto-reload for development (run `npm run build` for the UI or use the existing `dist/`). |
 | `npm run build` | Builds the React UI into `dist/`. |
+| `npm run pinger` | Starts the tiny keep-alive service used on a fourth free Render workspace (pings `PING_URLS` every 4 minutes). |
 | `npm run mcp` | Starts the MCP server over stdio. |
 | `npm run mcp:connect -- --client <claude\|cursor\|vscode\|claude-code\|all>` | Writes the MCP client config for you (use `--print` to preview without writing). |
 | `npm run typecheck` | Type-checks the UI and server. |
@@ -379,8 +405,13 @@ src/
   server/
     index.ts       Express + Socket.IO app, REST API, Gmail OAuth callback
     browser.ts     Playwright browser manager, snapshots, console/network capture, actions, safety checks
-    ai.ts          OpenAI-compatible streaming agent loop, auto screenshots, presets helpers, model listing
-    tools.ts       48 tool definitions and execution
+    ai.ts          OpenAI-compatible streaming agent loop, auto screenshots, presets helpers, model listing, memory prompt
+    tools.ts       52 tool definitions and execution (plus live mcp.gd memory tools)
+    memory.ts      Built-in long-term memory notes (save, search, list, delete, prompt block)
+    mcp-gd.ts      mcp.gd cloud memory client (MCP over SSE, bearer token, remote tools as mcp_*)
+    cloud-sync.ts  Cloud backup save/restore, active-backend leader gate, stand-by handling
+    keepalive.ts   Peer keep-alive pings (PEER_URLS)
+    pinger.ts      Keep-alive service for the extra Render workspace (npm run pinger)
     gmail.ts       Gmail service facade, Google OAuth backend, and MIME/email helpers
     gmail-imap.ts  Gmail app-password backend over IMAP/SMTP
     sandbox.ts     Coding workspace file tools, terminal guard, HTML preview links
@@ -435,4 +466,6 @@ tests/             Node test files (run with npm test)
 - Needs your accounts or network to test live: **real Google OAuth sign-in and Gmail OAuth mailbox actions**, **real Gmail app-password connection and mailbox actions**, **live OpenRouter/Gemini calls** (your API key), **local Ollama** (your machine), and **real Pollinations image success**. The development VM could not reach `imap.gmail.com:993`, so app-password connections showed the network error clearly; the shared cloud IP was rate-limited by Pollinations in earlier checks, so image success is covered by mock tests. Real MCP client apps (Claude Desktop, Cursor, VS Code, Claude Code) were not launched here; their written config files and the MCP server itself were tested.
 - Real websites can change or block automation at any time (YouTube bot checks on cloud IPs, Cineby availability, Google sign-in, etc.).
 - Built-in free AI and cloud backup: with no AI key set, the default **Free · No key** provider completed a real task ("open example.com and tell me the page title") with all 48 tools and the screenshot step, on the local server and on the live preview. Cloud backup saved settings and workspace files through the Worker to the site's R2 bucket, rejected requests without the access key (401), and restored both into a fresh data folder. Busy or rate-limited relays fall through to the next public gateway automatically (for example when free.ai hits its daily limit, Kilo or OVHcloud answers).
+- Long-term memory (local test): a local mock of an mcp.gd SSE server checked the connection with a bearer token, rejected a bad token with a clear message, and listed and called remote tools as `mcp_store_text` and `mcp_get_file` (54 tools total with the 2 mock tools; 52 built in). Built-in `memory_save`, `memory_search`, `memory_list`, and `memory_delete` worked over the MCP endpoint. A real free-AI chat run saved a note with `memory_save` ("My favorite color is emerald.") and a second chat answered "Your favorite color is emerald." with no tools, from the memory added to its prompt. The **Settings → Memory** tab listed the note, rejected a bad token, reconnected with the good one, and deleted the note, with no console errors. The real mcp.gd service was not called here because it needs your mcp.gd API token.
+- Multi-backend failover (local test with two app instances and local Wrangler): the Worker sent traffic to the active backend (`x-fc-backend: fc2`), the standby stayed in stand-by without saving, and after the active backend was stopped the next request was answered by the standby (`x-fc-backend: fc3`), which merged the newest snapshot (including a file written just before the failover) and took over the save loop. A fresh instance of the stopped backend restored the snapshot and came back as a standby without taking leadership back. The keep-alive pinger reported 200 from the live backend.
 - Render Free deploy: the included `Dockerfile` builds on Render's build service and the app runs on a free 512 MB instance. Checked on the live service: `/health` returns 200; login returns 200 with the access key and 401 without it; MCP over HTTPS lists all 48 tools, and `computer_status`, `browser_navigate`, `browser_observe`, and `browser_screenshot` work with Chromium (on example.com); the web UI logs in, shows the Activity tab and the live browser card, and has no console errors. The Docker image was not built in the development VM because Docker is not installed there; the build and server start steps were run directly on the VM.

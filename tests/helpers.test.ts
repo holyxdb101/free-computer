@@ -38,8 +38,8 @@ test('private and unsafe addresses are blocked for the virtual browser', () => {
 
 test('ToolRegistry validates inputs, reports unknown tools, and works without Gmail or a browser', async () => {
   const registry = new ToolRegistry({ browser: {} as any, gmail: {} as any });
-  assert.equal(registry.list().length, 48);
-  assert.deepEqual(registry.countByCategory(), { browser: 21, gmail: 13, code: 10, creative: 2, utility: 2 });
+  assert.equal(registry.list().length, 52);
+  assert.deepEqual(registry.countByCategory(), { browser: 21, gmail: 13, code: 10, creative: 2, utility: 2, memory: 4 });
 
   const time = await registry.execute('get_current_time', { timezone: 'Europe/London' });
   assert.equal(Boolean(time.isError), false);
@@ -66,8 +66,11 @@ test('ToolRegistry validates inputs, reports unknown tools, and works without Gm
 test('OpenAI tool schemas are valid JSON Schema objects with names', () => {
   const registry = new ToolRegistry({ browser: {} as any, gmail: {} as any });
   const tools = registry.openAiTools();
-  assert.equal(tools.length, 48);
+  assert.equal(tools.length, 52);
   const names = tools.map((tool) => tool.function.name);
+  for (const extra of ['memory_save', 'memory_search', 'memory_list', 'memory_delete']) {
+    assert.ok(names.includes(extra), `missing ${extra}`);
+  }
   assert.ok(names.includes('browser_search'));
   assert.ok(names.includes('gmail_send_message'));
   assert.ok(names.includes('generate_image'));

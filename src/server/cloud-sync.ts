@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import {
   ACCESS_KEY,
   DATA_DIR,
+  MEMORY_DIR,
   OUTPUTS_DIR,
   UPLOADS_DIR,
   WORKSPACE_DIR,
@@ -22,6 +23,10 @@ import {
  */
 
 const SYNC_URL = (process.env.SYNC_URL || '').trim().replace(/\/+$/, '');
+// Set on multi-instance deployments: each Render backend has its own id (for example
+// "fc2"). The Worker stores which backend is active (the single writer); the others
+// stay warm standbys and do not push, so two instances never overwrite each other.
+const BACKEND_ID = (process.env.BACKEND_ID || '').trim();
 const SYNC_INTERVAL_MS = 12_000;
 const MAX_FILE_BYTES = 3 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 12 * 1024 * 1024;
@@ -31,6 +36,7 @@ const TREE_ROOTS: { dir: string; prefix: string }[] = [
   { dir: WORKSPACE_DIR, prefix: 'workspace' },
   { dir: UPLOADS_DIR, prefix: 'uploads' },
   { dir: OUTPUTS_DIR, prefix: 'outputs' },
+  { dir: MEMORY_DIR, prefix: 'memory' },
 ];
 const SKIP_DIRS = new Set(['node_modules', '.git', '.tmp', '.cache']);
 
@@ -46,9 +52,13 @@ interface SnapshotPayload {
   files: Record<string, SnapshotFile>;
 }
 
+export type SyncRole = 'solo' | 'leader' | 'standby';
+
 interface SyncState {
   enabled: boolean;
   url: string;
+  backendId: string;
+  role: SyncRole;
   restoredAt: string | null;
   restoredFiles: number;
   lastSavedAt: string | null;
@@ -62,6 +72,8 @@ interface SyncState {
 const state: SyncState = {
   enabled: Boolean(SYNC_URL),
   url: SYNC_URL,
+  backendId: BACKEND_ID,
+  role: BACKEND_ID ? 'standby' : 'solo',
   restoredAt: null,
   restoredFiles: 0,
   lastSavedAt: null,
@@ -74,6 +86,7 @@ const state: SyncState = {
 
 let busy = false;
 let timer: NodeJS.Timeout | null = null;
+let isLeader = !BACKEND_ID;
 
 function safeRelative(rel: string): string | null {
   const normalized = path.posix.normalize(rel.replace(/\\/g, '/'));
@@ -82,7 +95,8 @@ function safeRelative(rel: string): string | null {
     SINGLE_FILES.includes(normalized) ||
     normalized.startsWith('workspace/') ||
     normalized.startsWith('uploads/') ||
-    normalized.startsWith('outputs/');
+    normalized.startsWith('outputs/') ||
+    normalized.startsWith('memory/');
   return allowed ? normalized : null;
 }
 
@@ -203,10 +217,39 @@ async function restoreFromCloud(): Promise<void> {
   }
 }
 
+async function fetchLeaderId(): Promise<string | null> {
+  try {
+    const res = await fetch(`${SYNC_URL}/sync/leader?t=${Date.now()}`, {
+      headers: { Authorization: `Bearer ${ACCESS_KEY}`, 'Cache-Control': 'no-cache' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { leader?: unknown };
+    return typeof data.leader === 'string' && data.leader ? data.leader : null;
+  } catch {
+    return null;
+  }
+}
+
 async function pushSnapshot(): Promise<boolean> {
   if (!SYNC_URL || busy) return false;
   busy = true;
   try {
+    if (BACKEND_ID) {
+      // Only the active backend writes the cloud snapshot. Standbys stay warm and wait.
+      const leader = await fetchLeaderId();
+      if (leader !== BACKEND_ID) {
+        isLeader = false;
+        state.role = 'standby';
+        return true;
+      }
+      if (!isLeader) {
+        isLeader = true;
+        state.role = 'leader';
+        // This standby just became active: merge the newest cloud snapshot first.
+        await restoreFromCloud();
+      }
+    }
     const { files, bytes } = collectFiles();
     state.files = Object.keys(files).length;
     state.bytes = bytes;
@@ -265,6 +308,8 @@ export async function flushCloudSync(): Promise<boolean> {
 export function getCloudSyncStatus(): {
   enabled: boolean;
   url: string;
+  backendId: string;
+  role: SyncRole;
   restoredAt: string | null;
   restoredFiles: number;
   lastSavedAt: string | null;
@@ -276,6 +321,8 @@ export function getCloudSyncStatus(): {
   return {
     enabled: state.enabled,
     url: state.url,
+    backendId: state.backendId,
+    role: state.role,
     restoredAt: state.restoredAt,
     restoredFiles: state.restoredFiles,
     lastSavedAt: state.lastSavedAt,
@@ -287,6 +334,13 @@ export function getCloudSyncStatus(): {
 }
 
 export function cloudSyncSummary(): string {
+  if (!state.enabled) return 'Cloud backup: off';
+  if (state.role === 'leader') return `${baseCloudSummary()} · active backend (${state.backendId})`;
+  if (state.role === 'standby') return `Cloud backup: stand-by backend (${state.backendId}) — the active backend saves changes`;
+  return baseCloudSummary();
+}
+
+function baseCloudSummary(): string {
   if (!state.enabled) return 'Cloud backup: off';
   if (state.lastError && !state.lastSavedAt) return `Cloud backup: not working (${state.lastError.slice(0, 120)})`;
   if (state.lastSavedAt) {

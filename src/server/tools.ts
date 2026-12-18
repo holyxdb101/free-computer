@@ -12,6 +12,8 @@ import { APP_VERSION, getConfig, isAiConfigured } from './config';
 import { cloudSyncSummary } from './cloud-sync';
 import { GmailService } from './gmail';
 import { generateFreeImage } from './image';
+import { deleteMemory, listMemories, memoryCount, saveMemory, searchMemories } from './memory';
+import { getMemoryGdStatus } from './mcp-gd';
 import {
   createPreviewLink,
   deleteWorkspacePath,
@@ -35,7 +37,7 @@ export interface ToolResult {
   summary?: string;
 }
 
-export type ToolCategory = 'browser' | 'gmail' | 'code' | 'creative' | 'utility';
+export type ToolCategory = 'browser' | 'gmail' | 'code' | 'creative' | 'utility' | 'memory';
 
 export interface ToolAnnotations {
   readOnlyHint?: boolean;
@@ -50,6 +52,8 @@ export interface ToolDef {
   description: string;
   category: ToolCategory;
   schema: z.ZodType;
+  /** Raw JSON Schema for tools that come from an MCP server (used instead of converting the Zod schema). */
+  parametersSchema?: Record<string, unknown>;
   annotations?: ToolAnnotations;
   run: (args: any) => Promise<ToolResult>;
 }
@@ -1256,6 +1260,21 @@ function buildTools(browser: BrowserManager, gmail: GmailService, getToolCount: 
           lines.push(`Coding workspace: ${oneLine(cleanError(err), 200)}`);
         }
         lines.push(cloudSyncSummary());
+        try {
+          const mem = getMemoryGdStatus();
+          const count = memoryCount();
+          lines.push(
+            `Memory: ${count} saved note${count === 1 ? '' : 's'} · mcp.gd: ${
+              mem.connected
+                ? `connected (${mem.toolCount} tools)`
+                : mem.hasToken
+                  ? `not connected${mem.error ? ` — ${oneLine(mem.error, 120)}` : ''}`
+                  : 'not connected (add a token in Settings → Memory)'
+            }`,
+          );
+        } catch {
+          // Memory status is optional.
+        }
         const base = getSandboxPublicBaseUrl();
         lines.push(`Tools: ${getToolCount()} available${base ? ` · MCP endpoint: ${base}/mcp` : ''}`);
         return ok(lines.join('\n'), 'Checked the virtual computer');
@@ -1292,6 +1311,80 @@ function buildTools(browser: BrowserManager, gmail: GmailService, getToolCount: 
         return ok(`Current time in ${tz}: ${formatted}\nISO (UTC): ${now.toISOString()}`, 'Checked the current time');
       },
     }),
+    // ---------------------------------------------------------------- Memory
+    defineTool({
+      name: 'memory_save',
+      title: 'Save a long-term memory',
+      description:
+        'Save a short durable note to long-term memory. Memories survive across sessions, are synced with the cloud backup, and are shown to you at the start of every chat. Use this when the user tells you something worth remembering (their name, preferences, ongoing projects, decisions, important results) or asks you to remember something. Pass an existing id to update that note. Do not save passwords, API keys, or other secrets.',
+      category: 'memory',
+      schema: z.object({
+        text: z.string().min(1).max(8000).describe('The note to remember, written as a clear standalone sentence or short paragraph.'),
+        tags: z.array(z.string().max(30)).max(8).optional().describe('Optional short labels, for example ["preferences", "project-x"].'),
+        id: z.string().max(40).optional().describe('Optional id of an existing memory to update.'),
+      }),
+      annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
+      run: async ({ text, tags, id }) => {
+        try {
+          const result = saveMemory({ text, tags, id });
+          const tagText = result.item.tags.length ? ` (tags: ${result.item.tags.join(', ')})` : '';
+          if (result.duplicate) return ok(`Already remembered as ${result.item.id}: "${oneLine(result.item.text, 160)}"${tagText}`, 'Memory already saved');
+          return ok(`${result.created ? 'Saved' : 'Updated'} memory ${result.item.id}: "${oneLine(result.item.text, 160)}"${tagText}`, result.created ? 'Saved memory' : 'Updated memory');
+        } catch (err) {
+          return fail(cleanError(err), 'Could not save memory');
+        }
+      },
+    }),
+    defineTool({
+      name: 'memory_search',
+      title: 'Search long-term memory',
+      description:
+        'Search your saved long-term memories by keywords. Use this before saying you do not know something about the user or an earlier session, and when the user asks what you remember.',
+      category: 'memory',
+      schema: z.object({
+        query: z.string().min(1).max(300).describe('Words to look for in saved memories.'),
+        limit: z.number().int().min(1).max(20).optional().describe('Maximum results (default 8).'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      run: async ({ query, limit }) => {
+        const found = searchMemories(query, limit ?? 8);
+        if (!found.length) return ok(`No saved memories match "${oneLine(query, 80)}". Use memory_list to see recent notes, or memory_save to add one.`, 'No memories found');
+        const lines = found.map((item) => `- ${item.id} (${item.updatedAt.slice(0, 10)}${item.tags.length ? `, tags: ${item.tags.join(', ')}` : ''}): ${item.text}`);
+        return ok(`Memories matching "${oneLine(query, 80)}" (${found.length}):\n${lines.join('\n')}`, `Found ${found.length} memories`);
+      },
+    }),
+    defineTool({
+      name: 'memory_list',
+      title: 'List saved memories',
+      description: 'List your most recently updated long-term memories.',
+      category: 'memory',
+      schema: z.object({
+        limit: z.number().int().min(1).max(50).optional().describe('Maximum notes to show (default 20).'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      run: async ({ limit }) => {
+        const all = listMemories();
+        if (!all.length) return ok('No saved memories yet. Use memory_save to remember something.', 'No saved memories');
+        const shown = all.slice(0, limit ?? 20);
+        const lines = shown.map((item) => `- ${item.id} (${item.updatedAt.slice(0, 10)}${item.tags.length ? `, tags: ${item.tags.join(', ')}` : ''}): ${item.text}`);
+        return ok(`Saved memories (${all.length} total, showing ${shown.length}):\n${lines.join('\n')}`, `Listed ${shown.length} memor${shown.length === 1 ? 'y' : 'ies'}`);
+      },
+    }),
+    defineTool({
+      name: 'memory_delete',
+      title: 'Delete a long-term memory',
+      description: 'Delete one saved memory by its id. Use only when the user asks to forget or remove something.',
+      category: 'memory',
+      schema: z.object({
+        id: z.string().min(1).max(40).describe('The memory id, for example "mem_ab12cd34".'),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      run: async ({ id }) => {
+        const removed = deleteMemory(id);
+        if (!removed) return fail(`No memory with id "${oneLine(id, 40)}" was found. Use memory_list to see saved ids.`, 'Memory not found');
+        return ok(`Deleted memory ${id}.`, 'Deleted memory');
+      },
+    }),
   ];
 }
 
@@ -1309,6 +1402,8 @@ export interface ToolObserver {
 
 export class ToolRegistry {
   private tools: ToolDef[];
+  private baseTools: ToolDef[];
+  private remoteTools: ToolDef[] = [];
   private byName = new Map<string, ToolDef>();
   private observer?: ToolObserver;
   private browser: BrowserManager;
@@ -1316,7 +1411,16 @@ export class ToolRegistry {
   constructor(deps: { browser: BrowserManager; gmail: GmailService }, observer?: ToolObserver) {
     this.browser = deps.browser;
     this.observer = observer;
-    this.tools = buildTools(deps.browser, deps.gmail, () => this.tools.length);
+    this.baseTools = buildTools(deps.browser, deps.gmail, () => this.tools.length);
+    this.tools = this.baseTools;
+    for (const tool of this.tools) this.byName.set(tool.name, tool);
+  }
+
+  /** Replace the remote (mcp.gd memory) tools. Called when the connection to mcp.gd changes. */
+  setRemoteTools(tools: ToolDef[]): void {
+    this.remoteTools = tools;
+    this.tools = [...this.baseTools, ...this.remoteTools];
+    this.byName.clear();
     for (const tool of this.tools) this.byName.set(tool.name, tool);
   }
 
@@ -1415,7 +1519,7 @@ export class ToolRegistry {
 
   openAiTools(): { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }[] {
     return this.tools.map((tool) => {
-      const schema = z.toJSONSchema(tool.schema as any) as Record<string, unknown>;
+      const schema = (tool.parametersSchema ? { ...tool.parametersSchema } : (z.toJSONSchema(tool.schema as any) as Record<string, unknown>));
       delete schema.$schema;
       if (typeof schema.type !== 'string') schema.type = 'object';
       if (!schema.properties) schema.properties = {};
