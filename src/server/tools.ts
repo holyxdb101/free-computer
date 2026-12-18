@@ -115,6 +115,12 @@ async function snap(
   let obs;
   try {
     obs = await browser.observe({ includeScreenshot: Boolean(opts.screenshot) });
+    // A heavy page on a slow host can still be blank for a moment. Wait briefly
+    // and look again so the AI gets real page content instead of an empty page.
+    for (let attempt = 0; attempt < 2 && !obs.text.trim() && obs.elements.length === 0; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+      obs = await browser.observe({ includeScreenshot: Boolean(opts.screenshot) });
+    }
   } catch (err) {
     // On a slow free host a heavy page can still be busy. The action itself may
     // have worked, so report the page address instead of failing the whole tool.
