@@ -86,6 +86,7 @@ const SUGGESTIONS = [
 ];
 
 const PROVIDER_NAMES: Record<string, string> = {
+  free: 'Free AI',
   openrouter: 'OpenRouter',
   gemini: 'Gemini',
   ollama: 'Ollama',
@@ -572,7 +573,7 @@ export function ChatPanel({
                     <span>
                       {aiConfigured
                         ? `${providerLabel(status?.ai.provider)} · ${status?.ai.model}`
-                        : 'Connect OpenRouter Free, Google AI Studio, or local Ollama.'}
+                        : 'Connect Free AI, OpenRouter Free, Google AI Studio, or local Ollama.'}
                     </span>
                   </div>
                   {aiConfigured ? (

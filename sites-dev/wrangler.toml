@@ -1,0 +1,17 @@
+name = "free-computer-sites-preview"
+main = "../sites/worker.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+UPSTREAM_URL = "http://127.0.0.1:3000"
+
+[assets]
+directory = "../sites/assets"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "free-computer-files"

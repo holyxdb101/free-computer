@@ -3,6 +3,7 @@ import {
   useRef,
   useState,
   type ClipboardEvent as ReactClipboardEvent,
+  type CompositionEvent as ReactCompositionEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -83,6 +84,7 @@ export function BrowserPanel({ socket, connected, state, frame, aiActive, aiActi
   const stageRef = useRef<HTMLDivElement>(null);
   const omniboxRef = useRef<HTMLInputElement>(null);
   const clickTimer = useRef<number | null>(null);
+  const composingRef = useRef(false);
   const wheelAccum = useRef({ dx: 0, dy: 0 });
   const wheelTimer = useRef<number | null>(null);
   const errorTimer = useRef<number | null>(null);
@@ -240,6 +242,22 @@ export function BrowserPanel({ socket, connected, state, frame, aiActive, aiActi
   }
 
   function handleCapturedInput(event: FormEvent<HTMLTextAreaElement>) {
+    // Wait for the keyboard to finish composing (accents, emoji, mobile keyboards).
+    // Sending half-composed text and clearing the box mid-composition makes typing glitch.
+    if (composingRef.current || (event.nativeEvent as InputEvent).isComposing) return;
+    const target = event.currentTarget;
+    const value = target.value;
+    if (!value) return;
+    emitInput({ type: 'text', text: value }, true);
+    target.value = '';
+  }
+
+  function handleCompositionStart() {
+    composingRef.current = true;
+  }
+
+  function handleCompositionEnd(event: ReactCompositionEvent<HTMLTextAreaElement>) {
+    composingRef.current = false;
     const target = event.currentTarget;
     const value = target.value;
     if (!value) return;
@@ -482,9 +500,13 @@ export function BrowserPanel({ socket, connected, state, frame, aiActive, aiActi
           tabIndex={-1}
           autoCapitalize="off"
           autoCorrect="off"
+          autoComplete="off"
+          inputMode="text"
           spellCheck={false}
           onKeyDown={handleKeyDown}
           onInput={handleCapturedInput}
+          onCompositionStart={handleCompositionStart}
+          onCompositionEnd={handleCompositionEnd}
           onPaste={handlePaste}
           onBlur={() => setKeyboardActive(false)}
         />

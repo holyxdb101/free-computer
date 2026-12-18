@@ -8,7 +8,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
-import { Server as SocketServer } from 'socket.io';
+import { Server as SocketServer, type Socket } from 'socket.io';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import * as z from 'zod/v4';
 import {
@@ -32,6 +32,7 @@ import { BrowserManager, isSearchEngine } from './browser';
 import { GmailService } from './gmail';
 import { ToolRegistry } from './tools';
 import { AgentAbortError, AgentConfigError, listModels, runAgent } from './ai';
+import { flushCloudSync, getCloudSyncStatus, startCloudSync } from './cloud-sync';
 import { createHttpMcpHandler } from './mcp';
 import {
   createPreviewLink,
@@ -133,8 +134,13 @@ function updateActivity(id: string, patch: Partial<ActivityEntry>): void {
   io?.emit('activity:new', { ...target });
 }
 
+// Sockets that currently show the live browser panel. Frames go only to them.
+const watchers = new Set<Socket>();
+
 const browser = new BrowserManager({
-  onFrame: (frame) => io?.emit('browser:frame', frame),
+  onFrame: (frame) => {
+    for (const client of watchers) client.emit('browser:frame', frame);
+  },
   onState: (state) => io?.emit('browser:state', state),
   onEvent: (event) => {
     io?.emit('browser:event', event);
@@ -374,8 +380,26 @@ app.get('/api/status', async (req, res) => {
   }
 });
 
+app.get('/api/sync/status', (_req, res) => {
+  res.json(getCloudSyncStatus());
+});
+
+app.post('/api/sync/now', async (_req, res) => {
+  const ok = await flushCloudSync();
+  const status = getCloudSyncStatus();
+  if (!status.enabled) {
+    res.status(400).json({ error: 'Cloud backup is not turned on for this server (set SYNC_URL).', ...status });
+    return;
+  }
+  if (!ok) {
+    res.status(502).json({ error: `Cloud backup failed: ${status.lastError || 'unknown error'}`, ...status });
+    return;
+  }
+  res.json({ ok: true, ...status });
+});
+
 const aiSettingsSchema = z.object({
-  provider: z.enum(['openrouter', 'gemini', 'ollama', 'custom']),
+  provider: z.enum(['free', 'openrouter', 'gemini', 'ollama', 'custom']),
   baseUrl: z.string().min(4).max(500),
   apiKey: z.string().max(1000).optional(),
   model: z.string().min(1).max(300),
@@ -424,7 +448,7 @@ app.put('/api/settings/ai', (req, res) => {
 });
 
 const modelsSchema = z.object({
-  provider: z.enum(['openrouter', 'gemini', 'ollama', 'custom']),
+  provider: z.enum(['free', 'openrouter', 'gemini', 'ollama', 'custom']),
   baseUrl: z.string().min(4).max(500),
   apiKey: z.string().max(1000).optional(),
 });
@@ -830,13 +854,29 @@ io.on('connection', (socket) => {
 
   void (async () => {
     await pushBrowserSnapshot();
-    try {
-      await browser.ensureStarted();
-    } catch {
-      // The error is included in browser state and has been emitted as an event.
-    }
-    await pushBrowserSnapshot();
   })();
+
+  // The web UI tells the server when the live browser panel is on screen. Chromium is
+  // started only when someone watches or uses the browser, and frames stream only to
+  // viewers. This keeps idle and chat-only use fast, especially on small free hosts.
+  socket.on('browser:watch', (payload: any) => {
+    const watching = Boolean(payload?.watching);
+    if (watching) {
+      watchers.add(socket);
+      void (async () => {
+        await pushBrowserSnapshot();
+        try {
+          await browser.ensureStarted();
+        } catch {
+          // The error is included in browser state and has been emitted as an event.
+        }
+        await pushBrowserSnapshot();
+      })();
+    } else {
+      watchers.delete(socket);
+    }
+    void browser.setLiveStream(watchers.size > 0);
+  });
 
   socket.on('browser:command', (payload: any, ack?: (response: any) => void) => {
     const respond = typeof ack === 'function' ? ack : () => undefined;
@@ -969,6 +1009,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
+    watchers.delete(socket);
+    void browser.setLiveStream(watchers.size > 0);
     activeChat?.controller.abort();
   });
 });
@@ -982,6 +1024,8 @@ async function shutdown(signal: string): Promise<void> {
   const force = setTimeout(() => process.exit(0), 5000);
   force.unref();
   try {
+    // Save the latest settings and files to the cloud backup before the instance stops.
+    await Promise.race([flushCloudSync().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 3500))]);
     await mcpHandler.close().catch(() => undefined);
     io?.close();
     await new Promise<void>((resolve) => {
@@ -1012,4 +1056,5 @@ server.listen(PORT, HOST, () => {
   console.log('  MCP setup:  npm run mcp:connect -- --client <claude|cursor|vscode|claude-code|all>');
   console.log(`  Tools:      ${registry.list().length} (${Object.entries(registry.countByCategory()).map(([k, v]) => `${v} ${k}`).join(', ')})`);
   console.log('');
+  startCloudSync();
 });

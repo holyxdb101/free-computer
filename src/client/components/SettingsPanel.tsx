@@ -36,6 +36,17 @@ interface Preset {
 }
 
 const PRESETS: Record<AIProvider, Preset> = {
+  free: {
+    label: 'Free · No key',
+    tagline: 'Built in · no signup, no key',
+    baseUrl: 'https://api.free.ai/v1',
+    model: 'auto',
+    vision: true,
+    needsKey: false,
+    keyUrl: '',
+    keyLabel: '',
+    help: 'Works right away with no signup and no API key. It uses public free AI relays with tool calling (free.ai first, then Kilo Gateway and OVHcloud if busy) and can read screenshots. Relays are best-effort and can be slow or busy at times. Keep "auto" or "auto-coding", or click Load models to pick another free model.',
+  },
   openrouter: {
     label: 'OpenRouter Free',
     tagline: 'Free models · API key · no card',
@@ -82,7 +93,7 @@ const PRESETS: Record<AIProvider, Preset> = {
   },
 };
 
-const PROVIDER_ORDER: AIProvider[] = ['openrouter', 'gemini', 'ollama', 'custom'];
+const PROVIDER_ORDER: AIProvider[] = ['free', 'openrouter', 'gemini', 'ollama', 'custom'];
 
 interface AiForm {
   provider: AIProvider;
@@ -123,10 +134,10 @@ export function SettingsPanel({
 
   // AI form
   const [aiForm, setAiForm] = useState<AiForm>({
-    provider: 'openrouter',
-    baseUrl: PRESETS.openrouter.baseUrl,
+    provider: 'free',
+    baseUrl: PRESETS.free.baseUrl,
     apiKey: '',
-    model: PRESETS.openrouter.model,
+    model: PRESETS.free.model,
     vision: true,
     maxSteps: 40,
     temperature: 0.2,
@@ -701,8 +712,9 @@ export function SettingsPanel({
               <div className="section-intro">
                 <h3>Connect an AI</h3>
                 <p>
-                  Pick a free provider. The AI must support <strong>tool calling</strong> so it can use the browser and
-                  Gmail. Cloud keys stay on this server.
+                  <strong>Free · No key</strong> works right away. You can also pick another free provider with your own
+                  key. The AI must support <strong>tool calling</strong> so it can use the browser and Gmail. Keys stay on
+                  this server.
                 </p>
               </div>
 
@@ -740,52 +752,59 @@ export function SettingsPanel({
                 </a>
               )}
 
-              <div className="field">
-                <label htmlFor="ai-base-url">Base URL</label>
-                <input
-                  id="ai-base-url"
-                  className="settings-input"
-                  value={aiForm.baseUrl}
-                  onChange={(event) => updateAi('baseUrl', event.target.value)}
-                  placeholder="https://…/v1"
-                  spellCheck={false}
-                  autoComplete="off"
-                />
-              </div>
+              {aiForm.provider !== 'free' && (
+                <>
+                  <div className="field">
+                    <label htmlFor="ai-base-url">Base URL</label>
+                    <input
+                      id="ai-base-url"
+                      className="settings-input"
+                      value={aiForm.baseUrl}
+                      onChange={(event) => updateAi('baseUrl', event.target.value)}
+                      placeholder="https://…/v1"
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                  </div>
 
-              <div className="field">
-                <label htmlFor="ai-api-key">API key</label>
-                <div className="secret-input">
-                  <input
-                    id="ai-api-key"
-                    className="settings-input"
-                    type={showApiKey ? 'text' : 'password'}
-                    value={aiForm.apiKey}
-                    onChange={(event) => updateAi('apiKey', event.target.value)}
-                    placeholder={
-                      hasSavedKey ? 'Saved — leave blank to keep it' : preset.needsKey ? 'Paste your API key' : 'Optional for this provider'
-                    }
-                    spellCheck={false}
-                    autoComplete="off"
-                  />
-                  <button
-                    type="button"
-                    className="secret-toggle"
-                    onClick={() => setShowApiKey((value) => !value)}
-                    aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
-                    title={showApiKey ? 'Hide API key' : 'Show API key'}
-                  >
-                    {showApiKey ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
-                </div>
-                <div className="field-hint">
-                  {hasSavedKey
-                    ? 'A key is saved for this endpoint. Leave the field blank unless you want to replace it.'
-                    : preset.needsKey
-                      ? 'Free keys work without a credit card. The key is stored only in .data/config.json on this server.'
-                      : 'Not needed for the default local setup.'}
-                </div>
-              </div>
+                  <div className="field">
+                    <label htmlFor="ai-api-key">API key</label>
+                    <div className="secret-input">
+                      <input
+                        id="ai-api-key"
+                        className="settings-input"
+                        type={showApiKey ? 'text' : 'password'}
+                        value={aiForm.apiKey}
+                        onChange={(event) => updateAi('apiKey', event.target.value)}
+                        placeholder={
+                          hasSavedKey ? 'Saved — leave blank to keep it' : preset.needsKey ? 'Paste your API key' : 'Optional for this provider'
+                        }
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                      <button
+                        type="button"
+                        className="secret-toggle"
+                        onClick={() => setShowApiKey((value) => !value)}
+                        aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
+                        title={showApiKey ? 'Hide API key' : 'Show API key'}
+                      >
+                        {showApiKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                    <div className="field-hint">
+                      {hasSavedKey
+                        ? 'A key is saved for this endpoint. Leave the field blank unless you want to replace it.'
+                        : preset.needsKey
+                          ? 'Free keys work without a credit card. The key is stored only in .data/config.json on this server.'
+                          : 'Not needed for the default local setup.'}
+                    </div>
+                  </div>
+                </>
+              )}
+              {aiForm.provider === 'free' && (
+                <div className="field-hint is-note">No API key, signup, or payment is needed for this provider. Nothing leaves this server except the request to the public free AI relays.</div>
+              )}
 
               <div className="field">
                 <label htmlFor="ai-model">Model</label>

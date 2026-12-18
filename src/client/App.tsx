@@ -213,6 +213,29 @@ export function App() {
     };
   }, [token, refreshStatus, notify]);
 
+  // Tell the server when the live browser panel is on screen. The server starts
+  // Chromium on demand and streams frames only to viewers. This keeps chat typing
+  // smooth and saves CPU on small free hosts.
+  useEffect(() => {
+    if (!socket) return undefined;
+    const media = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 981px)') : null;
+    const sendWatch = () => {
+      const desktop = media ? media.matches : true;
+      const watching = document.visibilityState !== 'hidden' && rightView === 'browser' && (desktop || mobilePane === 'browser');
+      if (socket.connected) socket.emit('browser:watch', { watching });
+    };
+    sendWatch();
+    socket.on('connect', sendWatch);
+    document.addEventListener('visibilitychange', sendWatch);
+    media?.addEventListener?.('change', sendWatch);
+    return () => {
+      socket.off('connect', sendWatch);
+      document.removeEventListener('visibilitychange', sendWatch);
+      media?.removeEventListener?.('change', sendWatch);
+      if (socket.connected) socket.emit('browser:watch', { watching: false });
+    };
+  }, [socket, rightView, mobilePane]);
+
   const openSettings = useCallback((tab: SettingsTab) => {
     setSettingsTab(tab);
     setSettingsOpen(true);

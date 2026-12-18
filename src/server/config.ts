@@ -44,11 +44,12 @@ export interface StoredConfig {
   gmail: GmailCredentials;
 }
 
+// Built-in free AI: public keyless relays with tool calling. No signup and no API key.
 const DEFAULT_AI: AIConfig = {
-  provider: 'openrouter',
-  baseUrl: 'https://openrouter.ai/api/v1',
+  provider: 'free',
+  baseUrl: 'https://api.free.ai/v1',
   apiKey: '',
-  model: 'openrouter/free',
+  model: 'auto',
   vision: true,
   maxSteps: 40,
   temperature: 0.2,
@@ -75,7 +76,7 @@ function loadConfig(): StoredConfig {
   const raw = readJsonFile<StoredConfig>(CONFIG_PATH);
   if (!raw) return base;
   const ai = { ...base.ai, ...(raw.ai ?? {}) };
-  const providers: AIProvider[] = ['openrouter', 'gemini', 'ollama', 'custom'];
+  const providers: AIProvider[] = ['free', 'openrouter', 'gemini', 'ollama', 'custom'];
   if (!providers.includes(ai.provider)) ai.provider = base.ai.provider;
   ai.baseUrl = typeof ai.baseUrl === 'string' ? ai.baseUrl : base.ai.baseUrl;
   ai.apiKey = typeof ai.apiKey === 'string' ? ai.apiKey : '';
@@ -99,6 +100,12 @@ export function clampNumber(value: unknown, min: number, max: number, fallback: 
 let config: StoredConfig = loadConfig();
 
 export function getConfig(): StoredConfig {
+  return config;
+}
+
+/** Re-read config.json from disk (used after a cloud backup is restored at startup). */
+export function reloadConfig(): StoredConfig {
+  config = loadConfig();
   return config;
 }
 
@@ -150,6 +157,8 @@ export function normalizeBaseUrl(url: string): string {
 }
 
 export function isAiConfigured(ai: AIConfig = config.ai): boolean {
+  // The built-in free relays need no key, signup, or endpoint setup.
+  if (ai.provider === 'free') return true;
   if (!ai.baseUrl.trim() || !ai.model.trim()) return false;
   if (ai.provider === 'openrouter' || ai.provider === 'gemini') return ai.apiKey.trim().length > 0;
   return true;

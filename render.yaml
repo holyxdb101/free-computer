@@ -10,3 +10,7 @@ services:
     envVars:
       - key: APP_ACCESS_KEY
         sync: false
+      # Freebuff Sites preview URL. Turns on cloud backup (settings, Gmail tokens,
+      # coding workspace) stored in the site's R2 bucket.
+      - key: SYNC_URL
+        value: https://free-computer-41mx1w-preview.freebuff.site

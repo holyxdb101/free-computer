@@ -9,6 +9,7 @@ import {
   type SearchEngine,
 } from './browser';
 import { APP_VERSION, getConfig, isAiConfigured } from './config';
+import { cloudSyncSummary } from './cloud-sync';
 import { GmailService } from './gmail';
 import { generateFreeImage } from './image';
 import {
@@ -1254,6 +1255,7 @@ function buildTools(browser: BrowserManager, gmail: GmailService, getToolCount: 
         } catch (err) {
           lines.push(`Coding workspace: ${oneLine(cleanError(err), 200)}`);
         }
+        lines.push(cloudSyncSummary());
         const base = getSandboxPublicBaseUrl();
         lines.push(`Tools: ${getToolCount()} available${base ? ` · MCP endpoint: ${base}/mcp` : ''}`);
         return ok(lines.join('\n'), 'Checked the virtual computer');

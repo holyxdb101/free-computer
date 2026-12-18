@@ -6,3 +6,6 @@ dist/
 .freebuff/
 *.log
 .DS_Store
+/freebuff-sites-build/
+/sites-dev/.wrangler/
+/sites-dev/.dev.vars

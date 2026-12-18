@@ -23,13 +23,13 @@ Everything here runs on your own computer. There are no subscriptions and no pai
 - **Virtual browser (Chromium via Playwright)** — its own tabs, address bar, search bar (DuckDuckGo, Google, Bing, YouTube, News), cookies and login sessions. The AI can click, type, scroll, hover, select, upload, download, read pages, and take screenshots. You can take over at any time.
 - **Coding workspace and Code studio** — files live in `.data/workspace/`. The **Code studio** tab has a file tree, a text editor (Ctrl/Cmd+S saves), a live HTML preview button, and a terminal with folder changes and history. HTML pages open through signed 7-day preview links that also load their relative CSS, JS and images. On phones, use the **Code** tab in the header.
 - **Built-in AI agent** — an OpenAI-compatible tool-calling loop with parallel tool calls, streaming UI updates, and optional vision (screenshots are sent to the model).
-- **Free AI presets** — OpenRouter Free, Google AI Studio, local Ollama, or any custom OpenAI-compatible endpoint.
+- **Built-in free AI (no key, no signup)** — new installs start with the **Free · No key** provider: a rotating pool of public free AI relays (free.ai, Kilo Gateway, OVHcloud AI Endpoints) with tool calling and screenshot reading. No account, API key, or card is needed. You can still switch to OpenRouter Free, Google AI Studio, local Ollama, or any custom OpenAI-compatible endpoint.
 - **AI that shows its work** — replies stream in as they are written, short plans appear before tool calls, and the **Activity** tab shows every action with its result, time, and duration. With vision on, the AI also gets an automatic screenshot after each browser action step. The browser pill shows what the AI is doing right now.
 - **Gmail integration** — search, read, send, reply, draft, label, archive, trash, and download attachments. **Sign in with Google** is the primary option (OAuth; one-time free Google Cloud setup, or set `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` on the server). A Google **app password** works with no Cloud project, and Gmail also works when you sign in inside the virtual browser.
 - **More browser senses** — snapshots include console errors and failed network requests, plus tools to read the console, inspect network requests, and find text on the page.
 - **48 tools** in total: 21 browser tools, 13 Gmail tools, 10 code tools, 2 creative tools, and 2 utility tools.
 - **MCP server** — use the same browser, Gmail, coding workspace, terminal, and creative tools from any MCP client, either as a remote **Streamable HTTP** server at `/mcp` or as a **stdio** server (`npm run mcp`). One command writes the config for Claude Desktop, Cursor, VS Code, or Claude Code: `npm run mcp:connect -- --client all`.
-- **Files** — chat attachments (images, text, PDFs, audio) and generated images are saved in `.data/outputs`; uploads go to `.data/uploads`; coding files go to `.data/workspace`.
+- **Cloud backup across sessions** — when `SYNC_URL` points to the Freebuff Sites Worker (set in `render.yaml`), settings, Gmail tokens, coding workspace files, uploads, and outputs are saved to the site's R2 bucket every few seconds and on shutdown, then restored on the next start. Daily backups are kept (last 5). Chat history is also kept in the browser.
 
 ---
 
@@ -81,6 +81,8 @@ The app listens on `0.0.0.0` at the port in `PORT` (default `3000`). Mount a vol
 2. In Render, click **New → Blueprint**, pick the repository, and click **Apply**.
 3. When asked, set `APP_ACCESS_KEY` to a long random value. This is the app login key.
 
+`render.yaml` also sets `SYNC_URL` to the published Freebuff Sites preview address, which turns on cloud backup for the Render server (see Configuration). Change `SYNC_URL` if you use a different address.
+
 Render sets `PORT` for the container (default `10000`), and the app uses it. Render builds the `Dockerfile` and checks `/health`.
 
 Render Free limits (checked December 2026): 512 MB memory, 0.1 CPU, sleep after 15 idle minutes, and no persistent disk, so `.data` resets on every restart or deploy. Light pages work, but Chromium can be slow or crash on heavy sites. Use it for a demo only. For always-on use with saved data, use a small VM with a mounted volume (for example Oracle Cloud Always Free, which asks for a card).
@@ -93,8 +95,11 @@ Render Free also blocks outbound SMTP ports (`25`, `465`, `587`), so the Gmail a
 
 Click the AI provider chip, choose a provider, paste a key if needed, and click **Save AI settings**. All providers use an OpenAI-compatible `/chat/completions` API.
 
+**Free · No key** is selected by default and works right away — no signup, no key, no setup. It rotates through public free relays (free.ai first, then Kilo Gateway models, then OVHcloud AI Endpoints models) that support tool calling. Free relays have per-IP rate limits, so the app skips a busy relay and tries the next one. If every vision relay is busy, it continues with text-only relays and notes that screenshots were skipped. For heavier use, add a free key from one of the other providers.
+
 | Preset | Base URL | Default model | Key | Notes |
 | --- | --- | --- | --- | --- |
+| **Free · No key** (default) | built in | `auto` | none | Built-in pool of public free relays with tool calling and screenshot reading. No account or key. Per-IP limits apply; busy relays are skipped automatically. |
 | **OpenRouter Free** | `https://openrouter.ai/api/v1` | `openrouter/free` | [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys) | Free models with daily request limits. `openrouter/free` automatically picks an available free tool-capable model. **Load models** lists free models that support tool calling. No card needed. |
 | **Google AI Studio** | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-3.8-flash` | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | Free tier with rate limits. Other models can be typed in or loaded from the button. |
 | **Ollama (local)** | `http://127.0.0.1:11434/v1` | `qwen3:8b` | none | 100% local and free. Install from [ollama.com/download](https://ollama.com/download), run `ollama pull qwen3:8b`, keep `ollama serve` running, then click **Load models**. The model must support tool calling. |
@@ -321,6 +326,7 @@ Copy `.env.example` to `.env` and edit as needed. All variables are optional.
 | `HEADLESS` | headless (`true`) | Set to `false` to show the Chromium window on your desktop. |
 | `BROWSER_CHANNEL` | `chromium` | Browser channel to launch: `chromium`, `chrome`, or `msedge`. |
 | `DATA_DIR` | `.data` | Folder for config, tokens, browser profiles, uploads, outputs, downloads, and the coding workspace. |
+| `SYNC_URL` | none | Base URL of the Freebuff Sites Worker that stores cloud backups (`/sync`). When set, settings, Gmail tokens, workspace files, uploads, and outputs are saved to the site's R2 bucket and restored on start. The Worker checks the app access key (Worker secret `SYNC_KEY`). |
 | `BROWSER_UA` | desktop Chrome UA | Optional user-agent override for the virtual browser. |
 | `POLLINATIONS_IMAGE_BASE_URL` | `https://image.pollinations.ai` | Override for the image API base URL (used by tests/mocks). |
 | `GOOGLE_CLIENT_ID` | none | Optional preconfigured OAuth Client ID for **Sign in with Google**. Aliases: `GMAIL_CLIENT_ID`. Saved credentials in Settings override it. |
@@ -428,4 +434,5 @@ tests/             Node test files (run with npm test)
 - Earlier checks also covered browser automation (search, click, tabs, uploads, screenshots, history), YouTube search/click and transcript flows, Gmail OAuth start/callback validation with dummy credentials, Code studio editing/terminal/preview, and a full UI chat run against a mock OpenAI-compatible AI server with vision and parallel tool calls.
 - Needs your accounts or network to test live: **real Google OAuth sign-in and Gmail OAuth mailbox actions**, **real Gmail app-password connection and mailbox actions**, **live OpenRouter/Gemini calls** (your API key), **local Ollama** (your machine), and **real Pollinations image success**. The development VM could not reach `imap.gmail.com:993`, so app-password connections showed the network error clearly; the shared cloud IP was rate-limited by Pollinations in earlier checks, so image success is covered by mock tests. Real MCP client apps (Claude Desktop, Cursor, VS Code, Claude Code) were not launched here; their written config files and the MCP server itself were tested.
 - Real websites can change or block automation at any time (YouTube bot checks on cloud IPs, Cineby availability, Google sign-in, etc.).
+- Built-in free AI and cloud backup: with no AI key set, the default **Free · No key** provider completed a real task ("open example.com and tell me the page title") with all 48 tools and the screenshot step, on the local server and on the live preview. Cloud backup saved settings and workspace files through the Worker to the site's R2 bucket, rejected requests without the access key (401), and restored both into a fresh data folder. Busy or rate-limited relays fall through to the next public gateway automatically (for example when free.ai hits its daily limit, Kilo or OVHcloud answers).
 - Render Free deploy: the included `Dockerfile` builds on Render's build service and the app runs on a free 512 MB instance. Checked on the live service: `/health` returns 200; login returns 200 with the access key and 401 without it; MCP over HTTPS lists all 48 tools, and `computer_status`, `browser_navigate`, `browser_observe`, and `browser_screenshot` work with Chromium (on example.com); the web UI logs in, shows the Activity tab and the live browser card, and has no console errors. The Docker image was not built in the development VM because Docker is not installed there; the build and server start steps were run directly on the VM.

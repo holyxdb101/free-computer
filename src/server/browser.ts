@@ -403,6 +403,7 @@ export class BrowserManager {
   private activeCdp: CDPSession | null = null;
   private lastFrame: BrowserFrame | null = null;
   private lastBroadcastAt = 0;
+  private streamEnabled = false;
   private downloads: DownloadRecord[] = [];
   private consoleLogs = new Map<number, ConsoleLogEntry[]>();
   private networkLogs = new Map<number, NetworkLogEntry[]>();
@@ -736,6 +737,22 @@ export class BrowserManager {
     }
   }
 
+  /** Turn the live frame stream on or off. Off saves CPU and bandwidth when nobody watches. */
+  async setLiveStream(enabled: boolean): Promise<void> {
+    const next = Boolean(enabled);
+    if (this.streamEnabled === next) return;
+    this.streamEnabled = next;
+    if (!next) {
+      await this.stopScreencast();
+      return;
+    }
+    if (this.opts.enableScreencast === false || !this.context) return;
+    const page = this.activeTabId !== null ? this.tabs.get(this.activeTabId) : null;
+    if (page && !page.isClosed() && this.activeTabId === this.pageIds.get(page)) {
+      await this.startScreencast(page);
+    }
+  }
+
   private async stopScreencast(): Promise<void> {
     const cdp = this.activeCdp;
     const page = this.activeScreencastPage;
@@ -756,7 +773,7 @@ export class BrowserManager {
   }
 
   private async startScreencast(page: Page): Promise<void> {
-    if (this.opts.enableScreencast === false || !this.context) return;
+    if (this.opts.enableScreencast === false || !this.streamEnabled || !this.context) return;
     if (page.isClosed() || this.activeTabId !== this.pageIds.get(page)) return;
     if (this.activeScreencastPage === page && this.activeCdp) return;
     await this.stopScreencast();
@@ -776,7 +793,7 @@ export class BrowserManager {
       if (this.activeScreencastPage !== page || this.activeCdp !== cdp) return;
       if (this.activeTabId !== this.pageIds.get(page)) return;
       const now = Date.now();
-      if (now - this.lastBroadcastAt < 100) return;
+      if (now - this.lastBroadcastAt < 180) return;
       this.lastBroadcastAt = now;
       if (typeof event.data !== 'string' || event.data.length < 100) return;
       const frame: BrowserFrame = { jpeg: event.data, ts: now, tabId: this.pageIds.get(page) || 0 };
@@ -786,7 +803,7 @@ export class BrowserManager {
     try {
       await cdp.send('Page.startScreencast', {
         format: 'jpeg',
-        quality: 65,
+        quality: 55,
         maxWidth: VIEWPORT.width,
         maxHeight: VIEWPORT.height,
         everyNthFrame: 1,
@@ -804,7 +821,7 @@ export class BrowserManager {
     if (page.isClosed()) return;
     if (this.activeTabId !== this.pageIds.get(page) || !this.context) return;
     try {
-      const buffer = await page.screenshot({ type: 'jpeg', quality: 65, timeout: 6000 });
+      const buffer = await page.screenshot({ type: 'jpeg', quality: 60, timeout: 6000 });
       if (this.activeTabId !== this.pageIds.get(page)) return;
       const frame: BrowserFrame = { jpeg: buffer.toString('base64'), ts: Date.now(), tabId: this.pageIds.get(page) || 0 };
       this.lastFrame = frame;
@@ -824,7 +841,7 @@ export class BrowserManager {
     }
     if (this.activeTabId !== id || page.isClosed()) return;
     await page.bringToFront().catch(() => undefined);
-    if (this.opts.enableScreencast !== false && this.activeTabId === id) {
+    if (this.opts.enableScreencast !== false && this.streamEnabled && this.activeTabId === id) {
       await this.startScreencast(page);
     }
     this.emitState();

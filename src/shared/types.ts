@@ -1,4 +1,4 @@
-export type AIProvider = 'openrouter' | 'gemini' | 'ollama' | 'custom';
+export type AIProvider = 'free' | 'openrouter' | 'gemini' | 'ollama' | 'custom';
 
 export interface AISettingsPublic {
   provider: AIProvider;
