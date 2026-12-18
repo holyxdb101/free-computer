@@ -1012,7 +1012,4 @@ server.listen(PORT, HOST, () => {
   console.log('  MCP setup:  npm run mcp:connect -- --client <claude|cursor|vscode|claude-code|all>');
   console.log(`  Tools:      ${registry.list().length} (${Object.entries(registry.countByCategory()).map(([k, v]) => `${v} ${k}`).join(', ')})`);
   console.log('');
-  void browser.ensureStarted().catch((err) => {
-    console.error(`[browser] ${cleanError(err)}`);
-  });
 });
