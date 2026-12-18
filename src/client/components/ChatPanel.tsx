@@ -183,6 +183,28 @@ export function ChatPanel({
       if (activeRef.current?.chatId === chatId) markActive(null);
     };
 
+    // Streamed text arrives token by token. Buffer it and flush once per animation
+    // frame so fast streams do not re-render the chat on every token.
+    let deltaBuf: { chatId: string; text: string } | null = null;
+    let deltaRaf: number | null = null;
+    const flushDeltas = () => {
+      deltaRaf = null;
+      if (!deltaBuf) return;
+      const { chatId, text } = deltaBuf;
+      deltaBuf = null;
+      if (!text) return;
+      updateAssistant(chatId, (item) =>
+        item.status === 'running' ? { ...item, liveText: `${item.liveText || ''}${text}`.slice(-80_000) } : item,
+      );
+    };
+    const clearPendingDeltas = () => {
+      deltaBuf = null;
+      if (deltaRaf !== null) {
+        window.cancelAnimationFrame(deltaRaf);
+        deltaRaf = null;
+      }
+    };
+
     const onStatus = (payload: any) => {
       if (!payload?.chatId) return;
       updateAssistant(payload.chatId, (item) =>
@@ -194,17 +216,19 @@ export function ChatPanel({
       if (!payload?.chatId) return;
       const delta = typeof payload.delta === 'string' ? payload.delta : '';
       if (!delta) return;
-      updateAssistant(payload.chatId, (item) =>
-        item.status === 'running'
-          ? { ...item, liveText: `${item.liveText || ''}${delta}`.slice(-80_000) }
-          : item,
-      );
+      if (deltaBuf && deltaBuf.chatId === payload.chatId) {
+        deltaBuf.text += delta;
+      } else {
+        deltaBuf = { chatId: String(payload.chatId), text: delta };
+      }
+      if (deltaRaf === null) deltaRaf = window.requestAnimationFrame(flushDeltas);
     };
 
     const onNote = (payload: any) => {
       if (!payload?.chatId) return;
       const text = typeof payload.text === 'string' ? payload.text.trim() : '';
       if (!text) return;
+      clearPendingDeltas();
       updateAssistant(payload.chatId, (item) => {
         if (item.status !== 'running') return item;
         return { ...item, notes: [...(item.notes || []), text.slice(0, 1200)].slice(-4), liveText: undefined };
@@ -250,6 +274,7 @@ export function ChatPanel({
 
     const onDone = (payload: any) => {
       if (!payload?.chatId) return;
+      clearPendingDeltas();
       reportAiAction('');
       updateAssistant(payload.chatId, (item) => ({
         ...item,
@@ -264,6 +289,7 @@ export function ChatPanel({
 
     const onError = (payload: any) => {
       if (!payload?.chatId) return;
+      clearPendingDeltas();
       reportAiAction('');
       updateAssistant(payload.chatId, (item) => ({
         ...item,
@@ -278,12 +304,14 @@ export function ChatPanel({
 
     const onAborted = (payload: any) => {
       if (!payload?.chatId) return;
+      clearPendingDeltas();
       reportAiAction('');
       updateAssistant(payload.chatId, (item) => ({ ...item, status: 'aborted', statusText: undefined, liveText: undefined }));
       clearActiveIf(payload.chatId);
     };
 
     const onDisconnect = () => {
+      clearPendingDeltas();
       const active = activeRef.current;
       if (!active) return;
       reportAiAction('');
@@ -312,6 +340,7 @@ export function ChatPanel({
     socket.on('disconnect', onDisconnect);
 
     return () => {
+      clearPendingDeltas();
       socket.off('chat:status', onStatus);
       socket.off('chat:delta', onDelta);
       socket.off('chat:note', onNote);
@@ -573,7 +602,7 @@ export function ChatPanel({
                     <span>
                       {aiConfigured
                         ? `${providerLabel(status?.ai.provider)} · ${status?.ai.model}`
-                        : 'Connect Free AI, OpenRouter Free, Google AI Studio, or local Ollama.'}
+                        : 'Connect Free AI, Google Gemini, OpenRouter Free, or local Ollama.'}
                     </span>
                   </div>
                   {aiConfigured ? (

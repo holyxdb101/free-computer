@@ -63,15 +63,15 @@ const PRESETS: Record<AIProvider, Preset> = {
     help: 'Free models have daily request limits. "openrouter/free" automatically picks an available free tool-capable model. Some free models accept images too.',
   },
   gemini: {
-    label: 'Google AI Studio',
-    tagline: 'Gemini free tier · API key',
+    label: 'Google Gemini',
+    tagline: 'Fast streaming · your Gemini key',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     model: 'gemini-3.8-flash',
     vision: true,
     needsKey: true,
     keyUrl: 'https://aistudio.google.com/apikey',
-    keyLabel: 'Get a free Gemini key',
-    help: 'Google AI Studio has a free tier with rate limits. Click "Load models" to see which models your key can use, then pick one. Free-tier availability varies by model.',
+    keyLabel: 'Get a free Gemini API key',
+    help: 'Fast direct connection to Google Gemini (streaming, tools, and screenshots). 1) Open the key link and create a free key in Google AI Studio. 2) Paste it below. 3) Click Load models — fast Flash models are listed first and the first one is picked for you. 4) Click Connect Gemini. The key is tested with Google before it is saved.',
   },
   ollama: {
     label: 'Ollama · Local',
@@ -426,7 +426,7 @@ export function SettingsPanel({
     setAiBusy(true);
     setAiError('');
     try {
-      await api('/api/settings/ai', {
+      const result = await api<{ check?: string }>('/api/settings/ai', {
         method: 'PUT',
         body: {
           provider: aiForm.provider,
@@ -440,7 +440,11 @@ export function SettingsPanel({
       });
       aiDirtyRef.current = false;
       await refreshStatus();
-      notify('AI settings saved', 'success');
+      if (aiForm.provider === 'gemini') {
+        notify(result?.check ? `Gemini connected · ${result.check}` : 'Gemini connected — ready to use.', 'success');
+      } else {
+        notify('AI settings saved', 'success');
+      }
       onClose();
     } catch (err) {
       setAiError(err instanceof Error ? err.message : 'Could not save AI settings.');
@@ -814,9 +818,9 @@ export function SettingsPanel({
               <div className="section-intro">
                 <h3>Connect an AI</h3>
                 <p>
-                  <strong>Free · No key</strong> works right away. You can also pick another free provider with your own
-                  key. The AI must support <strong>tool calling</strong> so it can use the browser and Gmail. Keys stay on
-                  this server.
+                  <strong>Free · No key</strong> works right away. Connect <strong>Google Gemini</strong> with your own
+                  API key for much faster answers with streaming and screenshots. The AI must support{' '}
+                  <strong>tool calling</strong> so it can use the browser and Gmail. Keys stay on this server.
                 </p>
               </div>
 
@@ -1009,7 +1013,13 @@ export function SettingsPanel({
               <div className="settings-actions">
                 <button type="button" className="btn btn-primary" onClick={() => void handleSaveAi()} disabled={aiBusy}>
                   {aiBusy ? <Loader2 size={15} className="spin" /> : <Check size={15} />}
-                  {aiBusy ? 'Saving…' : 'Save AI settings'}
+                  {aiBusy
+                    ? aiForm.provider === 'gemini'
+                      ? 'Checking key with Google…'
+                      : 'Saving…'
+                    : aiForm.provider === 'gemini'
+                      ? 'Connect Gemini'
+                      : 'Save AI settings'}
                 </button>
               </div>
             </div>

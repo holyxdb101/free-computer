@@ -7,6 +7,7 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import type { Socket } from 'socket.io-client';
 import {
@@ -67,27 +68,32 @@ interface BrowserPanelProps {
   socket: Socket | null;
   connected: boolean;
   state: BrowserState;
-  frame: BrowserFrame | null;
   aiActive: boolean;
   aiAction?: string;
 }
 
-export function BrowserPanel({ socket, connected, state, frame, aiActive, aiAction }: BrowserPanelProps) {
+export function BrowserPanel({ socket, connected, state, aiActive, aiAction }: BrowserPanelProps) {
   const [address, setAddress] = useState('');
   const [addressFocused, setAddressFocused] = useState(false);
   const [engine, setEngine] = useState<Engine>(() => initialEngine());
   const [keyboardActive, setKeyboardActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [hasFrame, setHasFrame] = useState(false);
 
-  const imgRef = useRef<HTMLImageElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const hasFrameRef = useRef(false);
+  const activeTabIdRef = useRef<number | null>(state.activeTabId);
+  activeTabIdRef.current = state.activeTabId;
   const keyRef = useRef<HTMLTextAreaElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const omniboxRef = useRef<HTMLInputElement>(null);
-  const clickTimer = useRef<number | null>(null);
   const composingRef = useRef(false);
   const wheelAccum = useRef({ dx: 0, dy: 0 });
   const wheelTimer = useRef<number | null>(null);
   const errorTimer = useRef<number | null>(null);
+  const touch = useRef<{ id: number; lastX: number; lastY: number; moved: boolean } | null>(null);
+  const lastTouchAt = useRef(0);
+  const lastTapAt = useRef(0);
 
   const activeTab = state.tabs.find((tab) => tab.id === state.activeTabId) || state.tabs.find((tab) => tab.active) || null;
 
@@ -97,11 +103,88 @@ export function BrowserPanel({ socket, connected, state, frame, aiActive, aiActi
 
   useEffect(() => {
     return () => {
-      if (clickTimer.current !== null) window.clearTimeout(clickTimer.current);
       if (wheelTimer.current !== null) window.clearTimeout(wheelTimer.current);
       if (errorTimer.current !== null) window.clearTimeout(errorTimer.current);
     };
   }, []);
+
+  // Live frames are painted onto a canvas instead of swapping an <img> source.
+  // The canvas keeps the last picture while the next frame decodes (no flashing),
+  // and when frames arrive faster than they decode, only the newest one is drawn.
+  useEffect(() => {
+    if (!socket) return undefined;
+    let disposed = false;
+    let busy = false;
+    let pending: BrowserFrame | null = null;
+
+    const draw = (frame: BrowserFrame) => {
+      const canvas = canvasRef.current;
+      if (!canvas) {
+        busy = false;
+        return;
+      }
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        if (disposed) return;
+        const w = img.naturalWidth || 1152;
+        const h = img.naturalHeight || 720;
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (ctx) {
+          try {
+            ctx.drawImage(img, 0, 0, w, h);
+          } catch {
+            // A single bad frame must not stop the live view.
+          }
+          if (!hasFrameRef.current) {
+            hasFrameRef.current = true;
+            setHasFrame(true);
+          }
+        }
+        busy = false;
+        if (pending && !disposed) {
+          const next = pending;
+          pending = null;
+          busy = true;
+          draw(next);
+        }
+      };
+      img.onerror = () => {
+        busy = false;
+        if (!disposed && pending) {
+          const next = pending;
+          pending = null;
+          busy = true;
+          draw(next);
+        }
+      };
+      img.src = `data:image/jpeg;base64,${frame.jpeg}`;
+    };
+
+    const onFrame = (next: BrowserFrame) => {
+      if (!next || typeof next.jpeg !== 'string' || !next.jpeg) return;
+      const activeId = activeTabIdRef.current;
+      if (next.tabId && activeId != null && next.tabId !== activeId) return;
+      pending = next;
+      if (!busy) {
+        const frame = pending;
+        pending = null;
+        busy = true;
+        draw(frame);
+      }
+    };
+
+    socket.on('browser:frame', onFrame);
+    return () => {
+      disposed = true;
+      pending = null;
+      socket.off('browser:frame', onFrame);
+    };
+  }, [socket]);
 
   function showError(message: string) {
     setError(message);
@@ -155,7 +238,7 @@ export function BrowserPanel({ socket, connected, state, frame, aiActive, aiActi
         if (!dx && !dy) return;
         if (!socket || !connected) return;
         socket.emit('browser:input', { type: 'scroll', dx: Math.round(dx), dy: Math.round(dy) });
-      }, 35);
+      }, 30);
     };
     stage.addEventListener('wheel', handleWheel, { passive: false });
     return () => {
@@ -198,7 +281,7 @@ export function BrowserPanel({ socket, connected, state, frame, aiActive, aiActi
     }
   }
 
-  function positionFromEvent(event: ReactMouseEvent<HTMLImageElement>) {
+  function positionFromEvent(event: ReactMouseEvent<HTMLCanvasElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
     return {
       x: clamp((event.clientX - rect.left) / Math.max(1, rect.width), 0, 1),
@@ -206,22 +289,52 @@ export function BrowserPanel({ socket, connected, state, frame, aiActive, aiActi
     };
   }
 
-  function handleScreenClick(event: ReactMouseEvent<HTMLImageElement>) {
+  function handleScreenClick(event: ReactMouseEvent<HTMLCanvasElement>) {
+    // Ignore the synthetic click that follows a touch tap (touch taps are sent from pointerup).
+    if (Date.now() - lastTouchAt.current < 700) return;
     focusKeyboard();
-    const position = positionFromEvent(event);
-    if (clickTimer.current !== null) window.clearTimeout(clickTimer.current);
-    clickTimer.current = window.setTimeout(() => {
-      clickTimer.current = null;
-      emitInput({ type: 'click', ...position, count: 1 });
-    }, 170);
+    // A click is sent right away. event.detail is 1 for a single click and 2 for the
+    // second click of a double-click, so there is no waiting timer before clicks.
+    emitInput({ type: 'click', ...positionFromEvent(event), count: event.detail >= 2 ? 2 : 1 });
   }
 
-  function handleScreenDoubleClick(event: ReactMouseEvent<HTMLImageElement>) {
-    if (clickTimer.current !== null) {
-      window.clearTimeout(clickTimer.current);
-      clickTimer.current = null;
-    }
-    emitInput({ type: 'click', ...positionFromEvent(event), count: 2 });
+  // Touch control: tap to click, double-tap to double-click, drag to scroll.
+  function handlePointerDown(event: ReactPointerEvent<HTMLCanvasElement>) {
+    if (event.pointerType !== 'touch') return;
+    touch.current = { id: event.pointerId, lastX: event.clientX, lastY: event.clientY, moved: false };
+  }
+
+  function handlePointerMove(event: ReactPointerEvent<HTMLCanvasElement>) {
+    if (event.pointerType !== 'touch') return;
+    const current = touch.current;
+    if (!current || current.id !== event.pointerId) return;
+    const dx = current.lastX - event.clientX;
+    const dy = current.lastY - event.clientY;
+    if (Math.abs(dx) + Math.abs(dy) < 8) return;
+    current.lastX = event.clientX;
+    current.lastY = event.clientY;
+    current.moved = true;
+    emitInput({ type: 'scroll', dx: Math.round(dx * 1.8), dy: Math.round(dy * 1.8) }, true);
+  }
+
+  function handlePointerUp(event: ReactPointerEvent<HTMLCanvasElement>) {
+    if (event.pointerType !== 'touch') return;
+    const current = touch.current;
+    touch.current = null;
+    if (!current || current.id !== event.pointerId) return;
+    lastTouchAt.current = Date.now();
+    if (current.moved) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = clamp((event.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    const y = clamp((event.clientY - rect.top) / Math.max(1, rect.height), 0, 1);
+    const now = Date.now();
+    const count = now - lastTapAt.current < 320 ? 2 : 1;
+    lastTapAt.current = now;
+    emitInput({ type: 'click', x, y, count }, true);
+  }
+
+  function handlePointerCancel() {
+    touch.current = null;
   }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
@@ -271,9 +384,17 @@ export function BrowserPanel({ socket, connected, state, frame, aiActive, aiActi
     if (text) emitInput({ type: 'text', text }, true);
   }
 
-  const frameSrc = frame ? `data:image/jpeg;base64,${frame.jpeg}` : undefined;
+  function toggleKeyboard() {
+    if (keyboardActive) {
+      keyRef.current?.blur();
+      setKeyboardActive(false);
+      return;
+    }
+    focusKeyboard();
+  }
+
   const showBoot = !state.ready;
-  const showNoFrame = state.ready && !frame;
+  const showNoFrame = state.ready && !hasFrame;
   const hostLabel = activeTab?.url ? hostOf(activeTab.url) : 'New Tab';
   const tabsToShow = state.tabs.length > 0 ? state.tabs : [];
 
@@ -431,18 +552,18 @@ export function BrowserPanel({ socket, connected, state, frame, aiActive, aiActi
               <span />
             </div>
           )}
-          {frameSrc && (
-            <img
-              ref={imgRef}
-              className="browser-frame"
-              src={frameSrc}
-              alt="Live view of the virtual browser"
-              draggable={false}
-              onClick={handleScreenClick}
-              onDoubleClick={handleScreenDoubleClick}
-              onContextMenu={(event) => event.preventDefault()}
-            />
-          )}
+          <canvas
+            ref={canvasRef}
+            className="browser-frame"
+            role="img"
+            aria-label="Live view of the virtual browser"
+            onClick={handleScreenClick}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
+            onContextMenu={(event) => event.preventDefault()}
+          />
 
           {showBoot && (
             <div className="browser-overlay">
@@ -476,7 +597,7 @@ export function BrowserPanel({ socket, connected, state, frame, aiActive, aiActi
             </div>
           )}
 
-          {!connected && state.ready && frame && (
+          {!connected && state.ready && hasFrame && (
             <div className="browser-offline">
               <WifiOff size={13} /> Reconnecting to server…
             </div>
@@ -526,6 +647,15 @@ export function BrowserPanel({ socket, connected, state, frame, aiActive, aiActi
               ? 'Keyboard active — click a field in the page and type'
               : 'Click the page, then type or scroll to take control'}
           </span>
+          <button
+            type="button"
+            className="browser-key-toggle"
+            onClick={toggleKeyboard}
+            title={keyboardActive ? 'Close the keyboard' : 'Open the keyboard to type in the page'}
+            aria-label={keyboardActive ? 'Close the keyboard' : 'Open the keyboard'}
+          >
+            {keyboardActive ? 'Hide keys' : 'Keys'}
+          </button>
         </div>
       </div>
     </section>

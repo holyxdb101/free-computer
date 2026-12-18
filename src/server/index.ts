@@ -19,6 +19,7 @@ import {
   UPLOADS_DIR,
   clampNumber,
   getConfig,
+  getEffectiveAi,
   getGmailCredentials,
   isAiConfigured,
   normalizeBaseUrl,
@@ -453,7 +454,7 @@ const aiSettingsSchema = z.object({
   clearApiKey: z.boolean().optional(),
 });
 
-app.put('/api/settings/ai', (req, res) => {
+app.put('/api/settings/ai', async (req, res) => {
   const parsed = aiSettingsSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ') });
@@ -479,6 +480,22 @@ app.put('/api/settings/ai', (req, res) => {
   else if (typeof body.apiKey === 'string' && body.apiKey.trim()) apiKey = body.apiKey.trim();
   else if (!sameEndpoint) apiKey = '';
 
+  // For Gemini, test the key with Google before saving so a wrong key fails fast
+  // with a clear message. Network or rate-limit problems do not block saving.
+  let checkNote: string | undefined;
+  if (body.provider === 'gemini' && apiKey) {
+    try {
+      const checked = await listModels({ provider: 'gemini', baseUrl, apiKey });
+      checkNote = checked.note;
+    } catch (err) {
+      const message = cleanError(err);
+      if (/rejected|invalid/i.test(message) && !/HTTP 429|HTTP 5\d\d|Could not load/i.test(message)) {
+        res.status(400).json({ error: message });
+        return;
+      }
+    }
+  }
+
   const updated = updateAiConfig({
     provider: body.provider,
     baseUrl,
@@ -488,7 +505,7 @@ app.put('/api/settings/ai', (req, res) => {
     maxSteps: clampNumber(body.maxSteps, 1, 100, saved.maxSteps),
     temperature: Number.isFinite(body.temperature) ? Number(body.temperature) : saved.temperature,
   });
-  res.json({ ok: true, ai: toPublicAi(updated) });
+  res.json({ ok: true, ai: toPublicAi(updated), ...(checkNote ? { check: checkNote } : {}) });
 });
 
 const modelsSchema = z.object({
@@ -504,7 +521,7 @@ app.post('/api/ai/models', async (req, res) => {
     return;
   }
   const body = parsed.data;
-  const saved = getConfig().ai;
+  const saved = getEffectiveAi();
   const baseUrl = normalizeBaseUrl(body.baseUrl);
   const sameEndpoint = saved.provider === body.provider && normalizeBaseUrl(saved.baseUrl) === baseUrl;
   const apiKey = (typeof body.apiKey === 'string' && body.apiKey.trim()) || (sameEndpoint ? saved.apiKey : '');
@@ -984,7 +1001,7 @@ io.on('connection', (socket) => {
     void (async () => {
       try {
         const content = await runAgent({
-          ai: { ...getConfig().ai },
+          ai: { ...getEffectiveAi() },
           registry,
           history,
           prompt,

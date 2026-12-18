@@ -1427,7 +1427,7 @@ export class ToolRegistry {
   /** Fresh screenshot of the active browser tab, used to give vision models eyes after actions. */
   async captureVisual(): Promise<ToolImage | null> {
     try {
-      const shot = await this.browser.screenshot({ fullPage: false });
+      const shot = await this.browser.screenshot({ fullPage: false, quality: 55 });
       return { data: shot.data, mime: shot.mime, label: 'Current browser view' };
     } catch {
       return null;

@@ -94,8 +94,11 @@ function assertAiReady(ai: AIConfig): void {
   if (!ai.baseUrl.trim() || !ai.model.trim()) {
     throw new AgentConfigError('Connect an AI first. Open Settings → AI, choose a free provider, and add a model.');
   }
-  if ((ai.provider === 'openrouter' || ai.provider === 'gemini') && !ai.apiKey.trim()) {
-    throw new AgentConfigError('Add your free API key in Settings → AI to start using this AI provider.');
+  if (ai.provider === 'gemini' && !ai.apiKey.trim()) {
+    throw new AgentConfigError('Add your Gemini API key in Settings → AI → Google Gemini to use Gemini.');
+  }
+  if (ai.provider === 'openrouter' && !ai.apiKey.trim()) {
+    throw new AgentConfigError('Add your free OpenRouter API key in Settings → AI to start using this provider.');
   }
 }
 
@@ -767,31 +770,61 @@ export async function listModels(params: { provider: AIProvider; baseUrl: string
   }
 
   if (provider === 'gemini') {
-    if (!apiKey.trim()) throw new Error('Enter your Google AI Studio API key first, then load models.');
+    if (!apiKey.trim()) throw new Error('Enter your Gemini API key first, then load models.');
+    // Fast models first: newest Flash, then Flash-Lite, then older Flash, then Pro, then Gemma.
+    const sortGeminiModels = (list: string[]): string[] => {
+      const rank = (id: string): number => {
+        const lower = id.toLowerCase();
+        if (lower.includes('gemma')) return 50;
+        let score = 20;
+        if (lower.includes('flash-lite')) score = 10;
+        else if (lower.includes('flash')) score = 0;
+        else if (lower.includes('pro')) score = 30;
+        if (/preview|exp|thinking|learnlm|computer-use/.test(lower)) score += 5;
+        return score;
+      };
+      const version = (id: string): number => {
+        const m = id.match(/(\d+)(?:\.(\d+))?/);
+        return m ? Number(m[1]) + Number(m[2] || 0) / 10 : 0;
+      };
+      return [...new Set(list)].sort((a, b) => rank(a) - rank(b) || version(b) - version(a) || a.localeCompare(b));
+    };
     const nativeUrl = `${parsedBase.origin}/v1beta/models?key=${encodeURIComponent(apiKey.trim())}&pageSize=1000`;
     try {
       const res = await fetch(nativeUrl, { signal: AbortSignal.timeout(20_000) });
       const text = await res.text();
       if (res.ok) {
         const json = JSON.parse(text) as { models?: { name?: string; supportedGenerationMethods?: string[] }[] };
-        const models = (json.models || [])
-          .filter((m) => m.name && (m.supportedGenerationMethods || []).includes('generateContent'))
-          .map((m) => String(m.name).replace(/^models\//, ''))
-          .filter((id) => !/embedding|aqa|imagen|veo|lyria|tts|native-audio/i.test(id));
+        const models = sortGeminiModels(
+          (json.models || [])
+            .filter((m) => m.name && (m.supportedGenerationMethods || []).includes('generateContent'))
+            .map((m) => String(m.name).replace(/^models\//, ''))
+            .filter((id) => !/embedding|aqa|imagen|veo|lyria|tts|native-audio/i.test(id)),
+        );
         if (models.length) {
-          return { models, note: `${models.length} Gemini models can generate content with this key. Free-tier availability and limits vary by model.` };
+          return {
+            models,
+            note: `${models.length} Gemini models found with this key. Fast Flash models are first and the first one is picked for you; you can pick another. Free-tier limits vary by model.`,
+          };
         }
       }
       if (res.status === 400 || res.status === 401 || res.status === 403) {
-        throw new Error(`Google rejected the API key or request (HTTP ${res.status}). Check your Gemini API key in Google AI Studio.`);
+        const detail = parseProviderMessage(text);
+        if (/api key|api_key|permission|unauthenticated|invalid/i.test(detail)) {
+          throw new Error(
+            `Google rejected this API key (HTTP ${res.status}). Copy the key again from Google AI Studio (aistudio.google.com/apikey).${detail ? ` Google says: ${detail}` : ''}`,
+          );
+        }
+        throw new Error(`Google rejected the API key or request (HTTP ${res.status}).${detail ? ` Google says: ${detail}` : ''}`);
       }
+      if (res.status === 429) throw new Error('Google rate-limited the model list request (HTTP 429). Wait a moment and try again.');
       throw new Error(`Gemini model list returned HTTP ${res.status}.`);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      if (/rejected|HTTP 4\d\d/.test(message) && !/HTTP 404|HTTP 429/.test(message)) throw new Error(message);
+      if (/rejected|HTTP 400|HTTP 401|HTTP 403|HTTP 429/i.test(message)) throw new Error(message);
       return {
         models: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-31b-it'],
-        note: 'Could not load the live model list, so here are known Google models. You can also type any model ID from ai.google.dev/gemini-api/docs/models.',
+        note: 'Could not load the live model list, so here are known Google models (fastest first). You can also type any model ID from ai.google.dev/gemini-api/docs/models.',
       };
     }
   }

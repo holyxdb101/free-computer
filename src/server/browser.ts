@@ -793,7 +793,7 @@ export class BrowserManager {
       if (this.activeScreencastPage !== page || this.activeCdp !== cdp) return;
       if (this.activeTabId !== this.pageIds.get(page)) return;
       const now = Date.now();
-      if (now - this.lastBroadcastAt < 180) return;
+      if (now - this.lastBroadcastAt < 150) return;
       this.lastBroadcastAt = now;
       if (typeof event.data !== 'string' || event.data.length < 100) return;
       const frame: BrowserFrame = { jpeg: event.data, ts: now, tabId: this.pageIds.get(page) || 0 };
@@ -801,11 +801,13 @@ export class BrowserManager {
       this.opts.onFrame?.(frame);
     });
     try {
+      // Smaller frames (1152x720, quality 50) are much faster to encode on a small
+      // free instance and much smoother to stream and decode in the browser.
       await cdp.send('Page.startScreencast', {
         format: 'jpeg',
-        quality: 55,
-        maxWidth: VIEWPORT.width,
-        maxHeight: VIEWPORT.height,
+        quality: 50,
+        maxWidth: 1152,
+        maxHeight: 720,
         everyNthFrame: 1,
       });
     } catch {
@@ -821,7 +823,7 @@ export class BrowserManager {
     if (page.isClosed()) return;
     if (this.activeTabId !== this.pageIds.get(page) || !this.context) return;
     try {
-      const buffer = await page.screenshot({ type: 'jpeg', quality: 60, timeout: 6000 });
+      const buffer = await page.screenshot({ type: 'jpeg', quality: 55, timeout: 6000 });
       if (this.activeTabId !== this.pageIds.get(page)) return;
       const frame: BrowserFrame = { jpeg: buffer.toString('base64'), ts: Date.now(), tabId: this.pageIds.get(page) || 0 };
       this.lastFrame = frame;
@@ -1607,11 +1609,12 @@ export class BrowserManager {
     });
   }
 
-  async screenshot(options: { fullPage?: boolean } = {}): Promise<{ data: string; mime: string; url: string; title: string }> {
+  async screenshot(options: { fullPage?: boolean; quality?: number } = {}): Promise<{ data: string; mime: string; url: string; title: string }> {
     return this.exclusive(async () => {
       await this.ensureStarted();
       const page = this.currentPage();
-      const buffer = await page.screenshot({ type: 'jpeg', quality: 70, fullPage: Boolean(options.fullPage), timeout: 20000 });
+      const quality = clamp(Math.round(Number(options.quality) || 70), 30, 90);
+      const buffer = await page.screenshot({ type: 'jpeg', quality, fullPage: Boolean(options.fullPage), timeout: 20000 });
       return { data: buffer.toString('base64'), mime: 'image/jpeg', url: page.url(), title: await page.title().catch(() => '') };
     });
   }

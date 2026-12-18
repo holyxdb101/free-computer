@@ -1,7 +1,9 @@
+import { memo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
-export function Markdown({ content }: { content: string }) {
+// Memoized so finished messages are not parsed again on every streamed token.
+export const Markdown = memo(function Markdown({ content }: { content: string }) {
   return (
     <div className="markdown">
       <ReactMarkdown
@@ -14,4 +16,4 @@ export function Markdown({ content }: { content: string }) {
       </ReactMarkdown>
     </div>
   );
-}
+});

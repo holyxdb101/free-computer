@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { Activity as ActivityPulse, Code2, Monitor } from 'lucide-react';
-import type { ActivityEntry, BrowserFrame, BrowserLogEvent, BrowserState, StatusResponse } from '../shared/types';
+import type { ActivityEntry, BrowserLogEvent, BrowserState, StatusResponse } from '../shared/types';
 import { ApiError, api, clearStoredToken, getStoredToken, setStoredToken } from './api';
 import { uid } from './utils';
 import type { SettingsTab, ToastItem } from './types';
@@ -23,8 +23,9 @@ const EMPTY_BROWSER_STATE: BrowserState = {
   error: null,
 };
 
-// Keep the chat, code, header, and activity panes from re-rendering on every browser
-// frame (up to 10 per second). Only the browser pane needs each new frame.
+// Keep the chat, code, header, and activity panes from re-rendering on browser
+// state changes. Live frames are handled inside BrowserPanel and painted to a
+// canvas, so they never re-render the rest of the app.
 const MemoHeader = memo(Header);
 const MemoChatPanel = memo(ChatPanel);
 const MemoCodePanel = memo(CodePanel);
@@ -39,7 +40,6 @@ export function App() {
   const [socket, setSocket] = useState<Socket | null>(null);
   const [connected, setConnected] = useState(false);
   const [browserState, setBrowserState] = useState<BrowserState>(EMPTY_BROWSER_STATE);
-  const [frame, setFrame] = useState<BrowserFrame | null>(null);
   const [aiActive, setAiActive] = useState(false);
   const [aiAction, setAiAction] = useState('');
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
@@ -114,7 +114,6 @@ export function App() {
       setSocket(null);
       setConnected(false);
       setBrowserState(EMPTY_BROWSER_STATE);
-      setFrame(null);
       setAiActive(false);
       setAiAction('');
       setActivity([]);
@@ -144,7 +143,6 @@ export function App() {
     setSocket(nextSocket);
     setConnected(nextSocket.connected);
     setBrowserState(EMPTY_BROWSER_STATE);
-    setFrame(null);
 
     const onConnect = () => {
       setConnected(true);
@@ -162,9 +160,6 @@ export function App() {
     };
     const onBrowserState = (next: BrowserState) => {
       setBrowserState(next);
-    };
-    const onBrowserFrame = (next: BrowserFrame) => {
-      setFrame(next);
     };
     const onBrowserEvent = (event: BrowserLogEvent) => {
       if (!event || !event.message) return;
@@ -193,7 +188,6 @@ export function App() {
     nextSocket.on('disconnect', onDisconnect);
     nextSocket.on('connect_error', onConnectError);
     nextSocket.on('browser:state', onBrowserState);
-    nextSocket.on('browser:frame', onBrowserFrame);
     nextSocket.on('browser:event', onBrowserEvent);
     nextSocket.on('activity:list', onActivityList);
     nextSocket.on('activity:new', onActivityNew);
@@ -203,7 +197,6 @@ export function App() {
       nextSocket.off('disconnect', onDisconnect);
       nextSocket.off('connect_error', onConnectError);
       nextSocket.off('browser:state', onBrowserState);
-      nextSocket.off('browser:frame', onBrowserFrame);
       nextSocket.off('browser:event', onBrowserEvent);
       nextSocket.off('activity:list', onActivityList);
       nextSocket.off('activity:new', onActivityNew);
@@ -355,7 +348,6 @@ export function App() {
               socket={socket}
               connected={connected}
               state={browserState}
-              frame={frame}
               aiActive={aiActive}
               aiAction={aiAction}
             />

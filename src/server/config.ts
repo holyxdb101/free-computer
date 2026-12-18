@@ -200,7 +200,25 @@ export function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
 
-export function isAiConfigured(ai: AIConfig = config.ai): boolean {
+function envAiKeyFor(provider: AIProvider): string {
+  if (provider === 'gemini') return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  if (provider === 'openrouter') return (process.env.OPENROUTER_API_KEY || '').trim();
+  if (provider === 'custom') return (process.env.AI_API_KEY || '').trim();
+  return '';
+}
+
+/**
+ * Saved AI settings plus an API-key fallback from the environment (GEMINI_API_KEY,
+ * OPENROUTER_API_KEY, AI_API_KEY). Environment keys are used only at runtime and
+ * are never written to config.json.
+ */
+export function getEffectiveAi(): AIConfig {
+  const ai = config.ai;
+  const apiKey = ai.apiKey.trim() || envAiKeyFor(ai.provider);
+  return apiKey === ai.apiKey ? ai : { ...ai, apiKey };
+}
+
+export function isAiConfigured(ai: AIConfig = getEffectiveAi()): boolean {
   // The built-in free relays need no key, signup, or endpoint setup.
   if (ai.provider === 'free') return true;
   if (!ai.baseUrl.trim() || !ai.model.trim()) return false;
@@ -208,7 +226,7 @@ export function isAiConfigured(ai: AIConfig = config.ai): boolean {
   return true;
 }
 
-export function toPublicAi(ai: AIConfig = config.ai): AISettingsPublic {
+export function toPublicAi(ai: AIConfig = getEffectiveAi()): AISettingsPublic {
   return {
     provider: ai.provider,
     baseUrl: ai.baseUrl,
