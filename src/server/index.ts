@@ -1003,6 +1003,7 @@ io.on('connection', (socket) => {
         } catch {
           // The error is included in browser state and has been emitted as an event.
         }
+        await browser.pushFrame();
         await pushBrowserSnapshot();
       })();
     } else {
@@ -1081,24 +1082,20 @@ io.on('connection', (socket) => {
         const startedAt = Date.now();
         try {
           socket.emit('chat:tool_start', { chatId, callId, name: 'browser_navigate', args: { url: quickOpen.url } });
-          const result = await registry.execute('browser_navigate', { url: quickOpen.url });
+          // Open the page directly: no AI call and no heavy page snapshot is needed
+          // for a simple "open <site>" request.
+          const nav = await browser.navigate(quickOpen.url);
           socket.emit('chat:tool_end', {
             chatId,
             callId,
             name: 'browser_navigate',
-            ok: !result.isError,
-            summary: result.summary || (result.isError ? 'Failed' : 'Opened the website'),
-            detail: String(result.text ?? '').slice(0, 1600),
+            ok: true,
+            summary: `Opened ${quickOpen.url}${nav.timedOut ? ' (the page is still loading)' : ''}`,
+            detail: `URL: ${nav.url}`,
             durationMs: Date.now() - startedAt,
           });
           if (controller.signal.aborted) {
             socket.emit('chat:aborted', { chatId });
-            return;
-          }
-          if (result.isError) {
-            const message = String(result.text ?? 'Could not open the website.').replace(/^TOOL_ERROR:\s*/i, '').slice(0, 800);
-            pushActivity({ kind: 'error', text: message.slice(0, 280) });
-            socket.emit('chat:error', { chatId, message });
             return;
           }
           const state = await browser.getState().catch(() => null);
@@ -1106,8 +1103,8 @@ io.on('connection', (socket) => {
           const rawTitle = tab?.title || '';
           const loadingTitle = !rawTitle || /^Loading\s/i.test(rawTitle);
           const title = loadingTitle ? quickOpen.label : rawTitle;
-          const finalUrl = tab?.url || quickOpen.url;
-          const stillLoading = tab?.loading || loadingTitle ? ' The page is still loading, so it may fill in over the next few seconds.' : '';
+          const finalUrl = tab?.url || nav.url || quickOpen.url;
+          const stillLoading = tab?.loading || loadingTitle || nav.timedOut ? ' The page is still loading, so it may fill in over the next few seconds.' : '';
           socket.emit('chat:done', {
             chatId,
             content: `Opened ${title} — ${finalUrl}.${stillLoading}`,

@@ -455,36 +455,37 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 }
 
 // Evaluated as a string so tsx/esbuild cannot inject its __name() helper into page code.
+// Cheap page-settle check: no full-page innerText/layout work here, because that
+// is very slow on small free CPUs (for example YouTube's large DOM).
 const PAGE_SETTLE_SCRIPT = String.raw`(() => {
   const host = location.hostname;
   const path = location.pathname;
   const title = document.title || '';
-  const bodyText = document.body && document.body.innerText ? document.body.innerText : '';
-  const text = bodyText.replace(/\s+/g, ' ').trim();
   const interactive = document.querySelectorAll('a[href],button,input:not([type="hidden"]),textarea,select,[role="button"],[role="link"]').length;
+  const blocks = document.querySelectorAll('p,h1,h2,h3,li,article').length;
   let resultsReady = true;
   if (host.endsWith('youtube.com') && path === '/results') {
-    resultsReady = document.querySelectorAll('a[href*="/watch?v="], ytd-video-renderer, ytd-reel-item-renderer').length > 0 || /no results|did not match/i.test(text);
+    resultsReady = document.querySelectorAll('a[href*="/watch?v="], ytd-video-renderer, ytd-reel-item-renderer').length > 0 || /no results|did not match/i.test(document.body ? (document.body.textContent || '') : '');
   } else if (host.endsWith('youtube.com') && path === '/watch') {
     const normalTitle = title && title !== 'YouTube' && !/^https?:/i.test(title);
     resultsReady =
-      (Boolean(normalTitle) && text.length > 150) ||
-      /confirm you.re not a bot|this video isn.t available|video unavailable|private video|sign in to confirm/i.test(text);
+      (Boolean(normalTitle) && (interactive >= 10 || blocks >= 2)) ||
+      /confirm you.re not a bot|this video isn.t available|video unavailable|private video|sign in to confirm/i.test(document.body ? (document.body.textContent || '') : '');
   } else if (host.indexOf('duckduckgo.com') !== -1) {
-    resultsReady = document.querySelectorAll('article[data-testid="result"], a[data-testid="result-title-a"], ol.react-results--main li').length > 0 || /no results/i.test(text);
+    resultsReady = document.querySelectorAll('article[data-testid="result"], a[data-testid="result-title-a"], ol.react-results--main li').length > 0 || /no results/i.test(document.body ? (document.body.textContent || '') : '');
   } else if (host.endsWith('google.com') && path === '/search') {
-    resultsReady = document.querySelectorAll('#search a h3, #rso a h3, #search article').length > 0 || /did not match any documents/i.test(text);
+    resultsReady = document.querySelectorAll('#search a h3, #rso a h3, #search article').length > 0 || /did not match any documents/i.test(document.body ? (document.body.textContent || '') : '');
   } else if (host.endsWith('bing.com') && path === '/search') {
-    resultsReady = document.querySelectorAll('#b_results li.b_algo').length > 0 || /there are no results/i.test(text);
+    resultsReady = document.querySelectorAll('#b_results li.b_algo').length > 0 || /there are no results/i.test(document.body ? (document.body.textContent || '') : '');
   } else if (host.endsWith('news.google.com')) {
-    resultsReady = document.querySelectorAll('article').length > 0 || text.length > 240;
+    resultsReady = document.querySelectorAll('article').length > 0;
   }
   return {
     url: location.href,
     readyState: document.readyState,
     title: title,
-    textLength: text.length,
     interactive: interactive,
+    blocks: blocks,
     resultsReady: resultsReady,
   };
 })()`;
@@ -688,7 +689,6 @@ export class BrowserManager {
     page.on('load', () => {
       this.loadingPages.delete(page);
       this.refreshTitleSoon(page);
-      this.captureFrame(page).catch(() => undefined);
       this.emitState();
     });
     page.on('close', () => this.handlePageClosed(page, id));
@@ -956,11 +956,14 @@ export class BrowserManager {
     }
   }
 
-  private async captureFrame(page: Page): Promise<void> {
+  private async captureFrame(page: Page, force = false): Promise<void> {
     if (page.isClosed()) return;
+    // Screenshots are expensive on small CPUs. Only take one for a live viewer;
+    // the screencast already sends frames while a viewer watches.
+    if (!force && !this.streamEnabled) return;
     if (this.activeTabId !== this.pageIds.get(page) || !this.context) return;
     try {
-      const buffer = await page.screenshot({ type: 'jpeg', quality: 50, timeout: 4000 });
+      const buffer = await page.screenshot({ type: 'jpeg', quality: 45, timeout: 6000 });
       if (this.activeTabId !== this.pageIds.get(page)) return;
       const frame: BrowserFrame = { jpeg: buffer.toString('base64'), ts: Date.now(), tabId: this.pageIds.get(page) || 0 };
       this.lastFrame = frame;
@@ -968,6 +971,12 @@ export class BrowserManager {
     } catch {
       // Screenshot can fail during navigation; the screencast will catch up.
     }
+  }
+
+  /** Send one fresh frame to live viewers (used when a viewer opens the live view). */
+  async pushFrame(): Promise<void> {
+    const page = this.currentPageOrNull();
+    if (page && !page.isClosed()) await this.captureFrame(page, true).catch(() => undefined);
   }
 
   private async activatePage(page: Page, capture: boolean): Promise<void> {
@@ -1049,7 +1058,6 @@ export class BrowserManager {
       this.emitEvent('error', `Could not draw the new-tab page: ${shortError(err)}`);
     }
     this.emitState();
-    await this.captureFrame(page);
   }
 
   private friendlyNavigationError(raw: string, url: string): string {
@@ -1090,7 +1098,7 @@ export class BrowserManager {
         const title = String(info.title || '').trim();
         const blankTitle = !title || title === 'Untitled' || /^https?:\/\//i.test(title);
         const busyTitle = /\b(loading|just a moment|please wait|checking your browser|redirecting)\b/i.test(title);
-        const hasContent = Number(info.textLength) >= 40 || Number(info.interactive) >= 3;
+        const hasContent = Number(info.interactive) >= 3 || Number(info.blocks) >= 2;
         const settled = info.readyState === 'complete' || info.readyState === 'interactive';
         if (settled && !blankTitle && !busyTitle && hasContent && info.resultsReady) {
           await sleep(120);
@@ -1110,21 +1118,36 @@ export class BrowserManager {
       return;
     }
     if (!/(^|\.)(youtube\.com|google\.[a-z]{2,3}(\.[a-z]{2})?)$/.test(host)) return;
-    const deadline = Date.now() + 1300;
-    const selector = 'button, tp-yt-paper-button, [role="button"]';
+    const deadline = Date.now() + 1100;
     try {
       while (Date.now() < deadline) {
         if (page.isClosed()) return;
-        for (const pattern of [/^\s*reject all\s*$/i, /^\s*accept all\s*$/i]) {
-          const button = page.locator(selector, { hasText: pattern }).first();
-          const visible = await withTimeout(button.isVisible().catch(() => false), 350, 'busy').catch(() => false);
-          if (visible) {
-            await withTimeout(button.click({ timeout: 1200 }).catch(() => undefined), 1400, 'busy').catch(() => undefined);
-            await sleep(250);
-            return;
-          }
+        // One small script instead of heavy locator queries: click a visible
+        // "Reject all" or "Accept all" button if the dialog is already drawn.
+        const clicked = await withTimeout(
+          page.evaluate(() => {
+            const list = document.querySelectorAll('button, tp-yt-paper-button, [role="button"]');
+            for (const pattern of [/^\s*reject all\s*$/i, /^\s*accept all\s*$/i]) {
+              for (const el of list) {
+                const text = String(el.textContent || '').replace(/\s+/g, ' ').trim();
+                const label = String(el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+                if (!pattern.test(text) && !pattern.test(label)) continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.width < 2 || rect.height < 2) continue;
+                (el as HTMLElement).click();
+                return text || label;
+              }
+            }
+            return '';
+          }),
+          900,
+          'busy',
+        ).catch(() => '');
+        if (clicked) {
+          await sleep(250);
+          return;
         }
-        await sleep(150);
+        await sleep(180);
       }
     } catch {
       // Consent dialogs are optional.
@@ -1138,23 +1161,27 @@ export class BrowserManager {
     this.emitState();
     let timedOut = false;
     try {
-      // Never wait 45 seconds for one page: after 7.5 s the page keeps loading in
-      // the background, and the result reports that it is still loading.
-      await page.goto(safe, { waitUntil: 'domcontentloaded', timeout: 7500 });
+      // Wait only for the server to answer (commit), up to 4 s. Slow pages keep
+      // loading in the background, and the live view shows them as they paint,
+      // so one page never blocks for many seconds on a small free host.
+      await page.goto(safe, { waitUntil: 'commit', timeout: 4000 });
     } catch (err) {
       const raw = shortError(err);
       if ((err as any)?.name === 'TimeoutError' || /Timeout \d+ms exceeded/i.test(raw)) {
         timedOut = true;
       } else {
+        this.loadingPages.delete(page);
+        this.emitState();
         throw new Error(this.friendlyNavigationError(raw, safe));
       }
-    } finally {
-      this.loadingPages.delete(page);
-      this.emitState();
     }
-    await this.dismissConsent(page);
-    const remaining = Math.max(900, Math.min(3200, 9400 - (Date.now() - startedAt)));
+    // Give the page a short moment to show its first content. The whole wait
+    // stays near 5 s even on a slow host, and much less when the page is local.
+    const remaining = Math.max(400, Math.min(2000, 5200 - (Date.now() - startedAt)));
     await this.waitForContent(page, remaining);
+    await this.dismissConsent(page);
+    this.loadingPages.delete(page);
+    this.emitState();
     this.refreshTitleSoon(page);
     return { url: page.url(), timedOut };
   }
@@ -1540,9 +1567,7 @@ export class BrowserManager {
         seen.add(el);
         const tag = el.tagName.toLowerCase();
         if (tag === 'a' && !el.getAttribute('href')) continue;
-        if (el.closest('[aria-hidden="true"]') || el.closest('[inert]')) continue;
-        const style = window.getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || '1') === 0) continue;
+        if (el.hidden || el.closest('[aria-hidden="true"]') || el.closest('[inert]')) continue;
         const rect = el.getBoundingClientRect();
         if (rect.width < 2 || rect.height < 2) continue;
         const explicitInteractive = ['a', 'button', 'input', 'textarea', 'select'].includes(tag);
@@ -1576,7 +1601,7 @@ export class BrowserManager {
         } else if (tag === 'input' || tag === 'textarea' || tag === 'select') {
           label = aria || placeholder || titleAttr || clean(el.getAttribute('name')) || clean(el.getAttribute('id')) || kind;
         } else {
-          const inner = clean((el as HTMLElement).innerText);
+          const inner = clean((el as HTMLElement).textContent);
           label = aria || inner || titleAttr || imgAlt || clean(el.getAttribute('name')) || clean(el.getAttribute('id')) || kind;
         }
         if (!label) label = aria || placeholder || titleAttr || clean(el.getAttribute('name')) || clean(el.getAttribute('id')) || kind;
@@ -1610,6 +1635,9 @@ export class BrowserManager {
           top: rect.top + window.scrollY,
           left: rect.left + window.scrollX,
         });
+        // Large pages (for example YouTube) can have thousands of links; a few
+        // hundred candidates are plenty for a useful snapshot and keep it fast.
+        if (candidates.length >= 500) break;
       }
 
       candidates.sort((a, b) => Number(b.inView) - Number(a.inView) || a.top - b.top || a.left - b.left);
@@ -1630,12 +1658,8 @@ export class BrowserManager {
       });
 
       const main = document.querySelector('main, [role="main"], #search, #main, ytd-page-manager, ytd-two-column-search-results-renderer') as HTMLElement | null;
-      let textSource: HTMLElement | null = document.body;
-      if (main) {
-        const mainText = main.innerText || '';
-        if (mainText.trim().length > 120) textSource = main;
-      }
-      const text = (textSource?.innerText || '')
+      const mainText = main ? (main.innerText || '') : '';
+      const text = (mainText.trim().length > 120 ? mainText : (document.body?.innerText || ''))
         .replace(/[ \t]+\n/g, '\n')
         .replace(/\n{3,}/g, '\n\n')
         .trim()
@@ -1659,7 +1683,7 @@ export class BrowserManager {
       const page = this.currentPage();
       const observation = await withTimeout(
         this.observeInternal(page),
-        6000,
+        10000,
         'The page is busy and did not answer in time. Try again in a moment — it may still be loading.',
       );
       const consoleErrors = this.consoleFor(page)

@@ -112,7 +112,18 @@ async function snap(
   prefix: string,
   opts: { screenshot?: boolean; maxText?: number; maxElements?: number } = {},
 ): Promise<{ text: string; images?: ToolImage[] }> {
-  const obs = await browser.observe({ includeScreenshot: Boolean(opts.screenshot) });
+  let obs;
+  try {
+    obs = await browser.observe({ includeScreenshot: Boolean(opts.screenshot) });
+  } catch (err) {
+    // On a slow free host a heavy page can still be busy. The action itself may
+    // have worked, so report the page address instead of failing the whole tool.
+    const state = await browser.getState().catch(() => null);
+    const tab = state?.tabs.find((item) => item.active);
+    const note = `The page is still loading. URL: ${tab?.url || 'unknown'} — Title: ${tab?.title || 'Loading'}.`;
+    const text = prefix ? `${prefix}\n\n${note}` : note;
+    return { text };
+  }
   const body = formatObservation(obs, {
     maxText: opts.maxText ?? 2800,
     maxElements: opts.maxElements ?? 65,
