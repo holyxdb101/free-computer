@@ -457,6 +457,18 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   });
 }
 
+interface NavigateTiming {
+  commitMs: number;
+  settleMs: number;
+  totalMs: number;
+}
+
+// Quick "open <site>" commands return fast. AI tools wait a little longer so the
+// page snapshot they receive already shows results (mobile pages on a slow host
+// can take a few seconds to draw).
+const FAST_NAV: NavigateTiming = { commitMs: 3000, settleMs: 1200, totalMs: 4200 };
+const NORMAL_NAV: NavigateTiming = { commitMs: 3500, settleMs: 3200, totalMs: 6800 };
+
 // Evaluated as a string so tsx/esbuild cannot inject its __name() helper into page code.
 // Cheap page-settle check: no full-page innerText/layout work here, because that
 // is very slow on small free CPUs (for example YouTube's large DOM).
@@ -1183,17 +1195,17 @@ export class BrowserManager {
     }
   }
 
-  private async gotoUrl(page: Page, url: string): Promise<{ url: string; timedOut: boolean }> {
+  private async gotoUrl(page: Page, url: string, timing: NavigateTiming): Promise<{ url: string; timedOut: boolean }> {
     const safe = assertSafeHttpUrl(url);
     const startedAt = Date.now();
     this.loadingPages.add(page);
     this.emitState();
     let timedOut = false;
     try {
-      // Wait only for the server to answer (commit), up to 4 s. Slow pages keep
-      // loading in the background, and the live view shows them as they paint,
-      // so one page never blocks for many seconds on a small free host.
-      await page.goto(safe, { waitUntil: 'commit', timeout: 3000 });
+      // Wait only for the server to answer (commit), not for the whole page.
+      // Slow pages keep loading in the background, and the live view shows them
+      // as they paint, so one page never blocks for many seconds.
+      await page.goto(safe, { waitUntil: 'commit', timeout: timing.commitMs });
     } catch (err) {
       const raw = shortError(err);
       if ((err as any)?.name === 'TimeoutError' || /Timeout \d+ms exceeded/i.test(raw)) {
@@ -1204,9 +1216,9 @@ export class BrowserManager {
         throw new Error(this.friendlyNavigationError(raw, safe));
       }
     }
-    // Give the page a short moment to show its first content. The whole wait
-    // stays near 5 s even on a slow host, and much less when the page is local.
-    const remaining = Math.max(350, Math.min(1500, 4300 - (Date.now() - startedAt)));
+    // Simple "open" commands give the page a short moment only. AI tools wait a
+    // little longer so their page snapshot already has results to work with.
+    const remaining = Math.max(350, Math.min(timing.settleMs, timing.totalMs - (Date.now() - startedAt)));
     await this.waitForContent(page, remaining);
     const dismissed = await this.dismissConsent(page);
     if (!dismissed) this.scheduleConsentDismiss(page);
@@ -1233,14 +1245,15 @@ export class BrowserManager {
     await this.ensureStarted();
   }
 
-  async navigate(input: string, engine: SearchEngine = 'duckduckgo'): Promise<{ url: string; timedOut: boolean }> {
+  async navigate(input: string, engine: SearchEngine = 'duckduckgo', options: { fast?: boolean } = {}): Promise<{ url: string; timedOut: boolean }> {
     return this.exclusive(async () => {
       const url = resolveSmartInput(input, engine);
+      const timing = options.fast ? FAST_NAV : NORMAL_NAV;
       for (let attempt = 0; attempt < 2; attempt++) {
         await this.ensureStarted();
         const page = this.currentPage();
         try {
-          const result = await this.gotoUrl(page, url);
+          const result = await this.gotoUrl(page, url, timing);
           if (!this.browserGone(page)) return result;
         } catch (err) {
           const message = String(err instanceof Error ? err.message : err);
@@ -1261,7 +1274,7 @@ export class BrowserManager {
         await this.ensureStarted();
         const page = this.currentPage();
         try {
-          const result = await this.gotoUrl(page, url);
+          const result = await this.gotoUrl(page, url, NORMAL_NAV);
           if (!this.browserGone(page)) return { ...result, engine };
         } catch (err) {
           const message = String(err instanceof Error ? err.message : err);
@@ -1904,7 +1917,7 @@ export class BrowserManager {
       await this.activatePage(page, false);
       if (input && input.trim()) {
         const url = resolveSmartInput(input);
-        await this.gotoUrl(page, url);
+        await this.gotoUrl(page, url, NORMAL_NAV);
       } else {
         await this.loadStartPage(page);
       }

@@ -1084,7 +1084,7 @@ io.on('connection', (socket) => {
           socket.emit('chat:tool_start', { chatId, callId, name: 'browser_navigate', args: { url: quickOpen.url } });
           // Open the page directly: no AI call and no heavy page snapshot is needed
           // for a simple "open <site>" request.
-          const nav = await browser.navigate(quickOpen.url);
+          const nav = await browser.navigate(quickOpen.url, 'duckduckgo', { fast: true });
           socket.emit('chat:tool_end', {
             chatId,
             callId,
