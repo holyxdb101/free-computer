@@ -40,10 +40,26 @@ export interface GmailCredentials {
   clientSecret: string;
 }
 
+/** OAuth 2.0 sign-in for the user's mcp.gd account ("Sign in with mcp.gd"). */
+export interface MemoryOAuth {
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+  scope: string;
+}
+
 /** External long-term memory: the user's mcp.gd account (MCP over SSE). */
 export interface MemoryConfig {
   mcpGdUrl: string;
   mcpGdToken: string;
+  oauth: MemoryOAuth;
+}
+
+export function emptyMemoryOAuth(): MemoryOAuth {
+  return { clientId: '', clientSecret: '', redirectUri: '', accessToken: '', refreshToken: '', expiresAt: 0, scope: '' };
 }
 
 export interface StoredConfig {
@@ -70,7 +86,7 @@ function defaultConfig(): StoredConfig {
     ai: { ...DEFAULT_AI },
     gmail: { clientId: '', clientSecret: '' },
     // Empty URL means: use MCP_GD_URL when set, otherwise DEFAULT_MCP_GD_URL.
-    memory: { mcpGdUrl: '', mcpGdToken: '' },
+    memory: { mcpGdUrl: '', mcpGdToken: '', oauth: emptyMemoryOAuth() },
   };
 }
 
@@ -100,12 +116,23 @@ function loadConfig(): StoredConfig {
     clientId: typeof raw.gmail?.clientId === 'string' ? raw.gmail.clientId : '',
     clientSecret: typeof raw.gmail?.clientSecret === 'string' ? raw.gmail.clientSecret : '',
   };
+  const rawOauth = (raw.memory?.oauth ?? {}) as Partial<MemoryOAuth>;
+  const oauth: MemoryOAuth = {
+    clientId: typeof rawOauth.clientId === 'string' ? rawOauth.clientId : '',
+    clientSecret: typeof rawOauth.clientSecret === 'string' ? rawOauth.clientSecret : '',
+    redirectUri: typeof rawOauth.redirectUri === 'string' ? rawOauth.redirectUri : '',
+    accessToken: typeof rawOauth.accessToken === 'string' ? rawOauth.accessToken : '',
+    refreshToken: typeof rawOauth.refreshToken === 'string' ? rawOauth.refreshToken : '',
+    expiresAt: Number.isFinite(Number(rawOauth.expiresAt)) ? Number(rawOauth.expiresAt) : 0,
+    scope: typeof rawOauth.scope === 'string' ? rawOauth.scope : '',
+  };
   const memory = {
     mcpGdUrl:
       typeof raw.memory?.mcpGdUrl === 'string' && /^https?:\/\//.test(raw.memory.mcpGdUrl.trim())
         ? raw.memory.mcpGdUrl.trim()
         : base.memory.mcpGdUrl,
     mcpGdToken: typeof raw.memory?.mcpGdToken === 'string' ? raw.memory.mcpGdToken : '',
+    oauth,
   };
   return { ai, gmail, memory };
 }
@@ -157,6 +184,12 @@ export function updateMemoryConfig(patch: Partial<MemoryConfig>): MemoryConfig {
   return config.memory;
 }
 
+export function updateMemoryOAuth(patch: Partial<MemoryOAuth>): MemoryOAuth {
+  config.memory.oauth = { ...config.memory.oauth, ...patch };
+  persistConfig();
+  return config.memory.oauth;
+}
+
 /**
  * Effective mcp.gd settings: values saved in Settings win, then environment
  * variables (MCP_GD_URL / MCP_GD_TOKEN) for headless deployments.
@@ -169,11 +202,13 @@ export function getMemoryConfig(): MemoryConfig {
       (config.memory.mcpGdUrl && config.memory.mcpGdUrl.trim()) ||
       (envUrl && /^https?:\/\//.test(envUrl) ? envUrl : DEFAULT_MCP_GD_URL),
     mcpGdToken: config.memory.mcpGdToken.trim() || envToken,
+    oauth: config.memory.oauth,
   };
 }
 
 export function hasMemoryToken(): boolean {
-  return Boolean(getMemoryConfig().mcpGdToken);
+  const memory = getMemoryConfig();
+  return Boolean(memory.mcpGdToken || memory.oauth.accessToken || memory.oauth.refreshToken);
 }
 
 /**

@@ -250,7 +250,8 @@ function isBackendPath(pathname) {
     pathname.startsWith('/socket.io') ||
     pathname === '/health' ||
     pathname.startsWith('/preview/') ||
-    pathname.startsWith('/auth/google/')
+    pathname.startsWith('/auth/google/') ||
+    pathname.startsWith('/auth/mcp-gd/')
   );
 }
 

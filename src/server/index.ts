@@ -36,7 +36,7 @@ import { AgentAbortError, AgentConfigError, listModels, runAgent } from './ai';
 import { flushCloudSync, getCloudSyncStatus, startCloudSync } from './cloud-sync';
 import { createHttpMcpHandler } from './mcp';
 import { deleteMemory, listMemories, memoryCount } from './memory';
-import { buildRemoteMemoryTools, disconnectMemoryGd, getMemoryGdStatus, refreshMemoryGdTools, setMemoryGdToken } from './mcp-gd';
+import { buildRemoteMemoryTools, completeMemoryGdOAuth, disconnectMemoryGd, getMemoryGdStatus, refreshMemoryGdTools, setMemoryGdToken, startMemoryGdOAuth } from './mcp-gd';
 import { startPeerKeepalive } from './keepalive';
 import {
   createPreviewLink,
@@ -341,6 +341,52 @@ app.get('/auth/google/callback', async (req, res) => {
   }
 });
 
+function mcpGdCallbackPage(success: boolean, message: string, redirectPath: string): string {
+  const safeMessage = message.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] || ch);
+  const safeRedirect = JSON.stringify(redirectPath).replace(/</g, '\\u003c');
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${success ? 'mcp.gd connected' : 'mcp.gd connection failed'} · Free Computer</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f3f0e8; color: #16211c; font-family: "Segoe UI", Arial, sans-serif; padding: 24px; box-sizing: border-box; }
+  .card { background: #fffdf8; border: 1px solid #dcd7cb; border-radius: 20px; max-width: 440px; width: 100%; padding: 34px 32px; box-shadow: 0 24px 60px -30px rgba(20,32,28,.4); text-align: center; }
+  .mark { width: 52px; height: 52px; border-radius: 16px; margin: 0 auto 18px; display: grid; place-items: center; background: ${success ? '#196b58' : '#f05a2a'}; color: white; font-size: 26px; font-weight: 700; }
+  h1 { font-size: 24px; margin: 0 0 10px; letter-spacing: -.02em; }
+  p { color: #5a665f; line-height: 1.55; margin: 0 0 22px; font-size: 15px; }
+  a { color: #16211c; font-weight: 600; }
+</style></head>
+<body><div class="card"><div class="mark">${success ? '✓' : '!'}</div><h1>${success ? 'mcp.gd connected' : 'Could not connect mcp.gd'}</h1><p>${safeMessage}</p><a href="/">Back to Free Computer</a></div>
+<script>
+  setTimeout(function () { try { window.location.replace(${safeRedirect}); } catch (e) {} }, ${success ? 900 : 2800});
+</script></body></html>`;
+}
+
+// mcp.gd browser sign-in callback (OAuth 2.0 + PKCE). The signed state proves the request
+// came from this server, so no access key is needed on this browser redirect.
+app.get('/auth/mcp-gd/callback', async (req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  const error = typeof req.query.error === 'string' ? req.query.error : '';
+  const errorDescription = typeof req.query.error_description === 'string' ? req.query.error_description : '';
+  const code = typeof req.query.code === 'string' ? req.query.code : '';
+  const state = typeof req.query.state === 'string' ? req.query.state : '';
+  if (error) {
+    const message = errorDescription || `mcp.gd sign-in was cancelled or denied (${error}).`;
+    res.status(400).send(mcpGdCallbackPage(false, message, `/?mcpGd=error&message=${encodeURIComponent(message)}`));
+    return;
+  }
+  try {
+    const status = await completeMemoryGdOAuth(code, state);
+    await syncMemoryTools();
+    await saveCloudNow();
+    const detail = status.connected
+      ? `${status.toolCount} memory tool${status.toolCount === 1 ? '' : 's'} added to the AI. Returning to Free Computer…`
+      : status.error || 'Signed in, but mcp.gd did not send a tool list yet.';
+    res.status(200).send(mcpGdCallbackPage(Boolean(status.connected), detail, '/?mcpGd=connected'));
+  } catch (err) {
+    const message = cleanError(err);
+    res.status(400).send(mcpGdCallbackPage(false, message, `/?mcpGd=error&message=${encodeURIComponent(message)}`));
+  }
+});
+
 // ------------------------------------------------------------------- App API
 app.use('/api', (req, res, next) => {
   if (req.path === '/auth/login') {
@@ -404,10 +450,30 @@ app.post('/api/sync/now', async (_req, res) => {
 });
 
 // ---------------------------------------------------------------- Memory API
+// Save recent changes (settings, tokens, files) to the cloud backup right away, so a
+// restart or redeploy cannot lose a key that was just added.
+async function saveCloudNow(): Promise<void> {
+  await Promise.race([
+    flushCloudSync().catch(() => false),
+    new Promise((resolve) => setTimeout(resolve, 6000)),
+  ]);
+}
+
 async function syncMemoryTools(): Promise<void> {
   await refreshMemoryGdTools();
   registry.setRemoteTools(buildRemoteMemoryTools());
 }
+
+// Start "Sign in with mcp.gd" (OAuth 2.0 + PKCE). Returns the mcp.gd sign-in URL.
+app.post('/api/memory/mcp-gd/start', async (req, res) => {
+  try {
+    const redirectUri = `${getBaseUrl(req)}/auth/mcp-gd/callback`;
+    const result = await startMemoryGdOAuth(redirectUri);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: cleanError(err) });
+  }
+});
 
 app.get('/api/memory', (_req, res) => {
   try {
@@ -437,6 +503,7 @@ app.put('/api/settings/memory', async (req, res) => {
       await setMemoryGdToken(body.token);
     }
     registry.setRemoteTools(buildRemoteMemoryTools());
+    await saveCloudNow();
     res.json({ ok: true, mcpGd: getMemoryGdStatus(), toolCount: registry.list().length });
   } catch (err) {
     res.status(500).json({ error: cleanError(err) });
@@ -505,6 +572,8 @@ app.put('/api/settings/ai', async (req, res) => {
     maxSteps: clampNumber(body.maxSteps, 1, 100, saved.maxSteps),
     temperature: Number.isFinite(body.temperature) ? Number(body.temperature) : saved.temperature,
   });
+  // Push to the cloud backup before replying, so a restart right after saving keeps the key.
+  await saveCloudNow();
   res.json({ ok: true, ai: toPublicAi(updated), ...(checkNote ? { check: checkNote } : {}) });
 });
 
@@ -1016,6 +1085,8 @@ io.on('connection', (socket) => {
               });
             } else if (event.type === 'text_delta') {
               socket.emit('chat:delta', { chatId, delta: event.delta });
+            } else if (event.type === 'status') {
+              socket.emit('chat:status', { chatId, text: event.text });
             } else if (event.type === 'narrate') {
               socket.emit('chat:note', { chatId, text: event.text });
             } else if (event.type === 'tool_start') {

@@ -18,6 +18,8 @@ import {
   Home,
   Keyboard,
   Loader2,
+  Maximize2,
+  Minimize2,
   Plus,
   RotateCw,
   Sparkles,
@@ -70,9 +72,11 @@ interface BrowserPanelProps {
   state: BrowserState;
   aiActive: boolean;
   aiAction?: string;
+  focus: boolean;
+  onToggleFocus: () => void;
 }
 
-export function BrowserPanel({ socket, connected, state, aiActive, aiAction }: BrowserPanelProps) {
+export function BrowserPanel({ socket, connected, state, aiActive, aiAction, focus, onToggleFocus }: BrowserPanelProps) {
   const [address, setAddress] = useState('');
   const [addressFocused, setAddressFocused] = useState(false);
   const [engine, setEngine] = useState<Engine>(() => initialEngine());
@@ -107,6 +111,20 @@ export function BrowserPanel({ socket, connected, state, aiActive, aiAction }: B
       if (errorTimer.current !== null) window.clearTimeout(errorTimer.current);
     };
   }, []);
+
+  // Escape leaves the full-screen live view (unless you are typing in the page or a prompt box).
+  useEffect(() => {
+    if (!focus) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName || '';
+      if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT') return;
+      onToggleFocus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [focus, onToggleFocus]);
 
   // Live frames are painted onto a canvas instead of swapping an <img> source.
   // The canvas keeps the last picture while the next frame decodes (no flashing),
@@ -495,6 +513,16 @@ export function BrowserPanel({ socket, connected, state, aiActive, aiAction }: B
             aria-label="Reload page"
           >
             <RotateCw size={16} />
+          </button>
+          <button
+            type="button"
+            className={`toolbar-button ${focus ? 'is-active' : ''}`}
+            onClick={onToggleFocus}
+            title={focus ? 'Exit full screen (Esc)' : 'Full screen live view'}
+            aria-label={focus ? 'Exit full screen' : 'Full screen live view'}
+            aria-pressed={focus}
+          >
+            {focus ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
           </button>
         </div>
 

@@ -27,6 +27,8 @@ export interface MemoryStatusPublic {
   mcpGd: {
     url: string;
     hasToken: boolean;
+    hasOAuth?: boolean;
+    authMode?: 'oauth' | 'token' | 'none';
     connected: boolean;
     toolCount: number;
     tools: string[];

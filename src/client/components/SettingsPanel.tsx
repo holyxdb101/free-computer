@@ -11,6 +11,7 @@ import {
   Globe,
   KeyRound,
   Loader2,
+  LogIn,
   Mail,
   Plug,
   RefreshCw,
@@ -188,6 +189,7 @@ export function SettingsPanel({
   const [memoryToken, setMemoryToken] = useState('');
   const [showMemoryToken, setShowMemoryToken] = useState(false);
   const [memoryBusy, setMemoryBusy] = useState(false);
+  const [memorySignInBusy, setMemorySignInBusy] = useState(false);
   const [memoryError, setMemoryError] = useState('');
 
   const savedAi = status?.ai;
@@ -319,6 +321,21 @@ export function SettingsPanel({
       notify(message, 'error');
     } finally {
       setMemoryBusy(false);
+    }
+  }
+
+  async function handleSignInMcpGd(): Promise<void> {
+    if (memorySignInBusy) return;
+    setMemoryError('');
+    setMemorySignInBusy(true);
+    try {
+      const result = await api<{ authUrl: string }>('/api/memory/mcp-gd/start', { method: 'POST', body: {} });
+      if (!result?.authUrl) throw new Error('Could not start the mcp.gd sign-in.');
+      // Leave the app and open mcp.gd in this tab. mcp.gd returns to /auth/mcp-gd/callback.
+      window.location.href = result.authUrl;
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : 'Could not start the mcp.gd sign-in.');
+      setMemorySignInBusy(false);
     }
   }
 
@@ -1398,12 +1415,30 @@ export function SettingsPanel({
                   </div>
                 </div>
                 <p className="field-hint">
-                  Give the AI its own cloud memory files on mcp.gd. Create a free API token at mcp.gd → Dashboard → API
-                  Tokens, then paste it here. The token stays on this server and in your cloud backup.
+                  Sign in with your free mcp.gd account to give the AI larger cloud memory files (10 GB free). Click{' '}
+                  <strong>Sign in with mcp.gd</strong>, sign in and approve on mcp.gd, and you come back here connected —
+                  no key to copy. Server or CI? An API token works too (below).
                 </p>
-                <a className="key-link" href="https://mcp.gd/login" target="_blank" rel="noopener noreferrer">
-                  Open the mcp.gd dashboard <ExternalLink size={13} />
-                </a>
+                {!savedMcpGd?.connected && (
+                  <div className="settings-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => void handleSignInMcpGd()}
+                      disabled={memorySignInBusy || memoryBusy}
+                    >
+                      {memorySignInBusy ? <Loader2 size={15} className="spin" /> : <LogIn size={15} />}
+                      {memorySignInBusy
+                        ? 'Opening mcp.gd…'
+                        : savedMcpGd?.hasOAuth
+                          ? 'Sign in with mcp.gd again'
+                          : 'Sign in with mcp.gd'}
+                    </button>
+                    <a className="key-link" href="https://mcp.gd/login" target="_blank" rel="noopener noreferrer">
+                      Open mcp.gd <ExternalLink size={13} />
+                    </a>
+                  </div>
+                )}
                 {savedMcpGd?.connected ? (
                   <div className="connected-card">
                     <span className="connected-icon">
@@ -1411,7 +1446,10 @@ export function SettingsPanel({
                     </span>
                     <div className="connected-copy">
                       <strong>mcp.gd is connected</strong>
-                      <span>{savedMcpGd.toolCount} memory tools added to the AI</span>
+                      <span>
+                        {savedMcpGd.toolCount} memory tools added to the AI
+                        {savedMcpGd.authMode === 'oauth' ? ' · signed in' : savedMcpGd.authMode === 'token' ? ' · API token' : ''}
+                      </span>
                     </div>
                     <button
                       type="button"
@@ -1423,7 +1461,6 @@ export function SettingsPanel({
                     </button>
                   </div>
                 ) : (
-                  savedMcpGd?.hasToken &&
                   savedMcpGd?.error && (
                     <div className="settings-error" role="alert">
                       {savedMcpGd.error}
@@ -1431,7 +1468,8 @@ export function SettingsPanel({
                   )
                 )}
                 {!savedMcpGd?.connected && (
-                  <>
+                  <details className="memory-token-details">
+                    <summary>Use an API token instead (servers, CI, or headless use)</summary>
                     <div className="field">
                       <label htmlFor="memory-gd-token">mcp.gd API token</label>
                       <div className="secret-input">
@@ -1465,7 +1503,7 @@ export function SettingsPanel({
                       </div>
                     )}
                     <div className="settings-actions">
-                      <button type="button" className="btn btn-primary" onClick={() => void handleSaveMemoryToken(false)} disabled={memoryBusy}>
+                      <button type="button" className="btn btn-ghost" onClick={() => void handleSaveMemoryToken(false)} disabled={memoryBusy}>
                         {memoryBusy ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
                         {memoryBusy ? 'Connecting…' : 'Save token & connect'}
                       </button>
@@ -1475,7 +1513,7 @@ export function SettingsPanel({
                         </button>
                       )}
                     </div>
-                  </>
+                  </details>
                 )}
               </div>
             </div>

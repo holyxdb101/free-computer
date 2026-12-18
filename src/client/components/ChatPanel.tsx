@@ -528,6 +528,15 @@ export function ChatPanel({
 
   const showEmpty = items.length === 0;
   const running = activeChatId !== null;
+  // Compact status line shown above the floating composer in full-screen live view.
+  const lastAssistant = [...items].reverse().find((item): item is AssistantChatItem => item.role === 'assistant');
+  const focusHud = !lastAssistant
+    ? ''
+    : lastAssistant.status === 'running'
+      ? lastAssistant.statusText || (lastAssistant.tools.length ? 'AI is using tools…' : 'AI is working…')
+      : lastAssistant.status === 'error'
+        ? `AI error: ${lastAssistant.error || 'Something went wrong.'}`
+        : lastAssistant.content || '';
 
   return (
     <section className="chat-panel">
@@ -721,6 +730,10 @@ export function ChatPanel({
             ),
           )
         )}
+      </div>
+
+      <div className="focus-hud" aria-live="polite">
+        {focusHud}
       </div>
 
       <div className="composer-area">

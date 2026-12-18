@@ -20,6 +20,7 @@ export class AgentAbortError extends Error {
 
 export type AgentEvent =
   | { type: 'step'; step: number; maxSteps: number }
+  | { type: 'status'; text: string; step: number }
   | { type: 'text_delta'; delta: string; step: number }
   | { type: 'narrate'; text: string; step: number }
   | { type: 'tool_start'; callId: string; name: string; args: Record<string, unknown> }
@@ -421,6 +422,7 @@ async function chatCompletion(
   tools: ReturnType<ToolRegistry['openAiTools']>,
   signal: AbortSignal,
   onDelta?: (delta: string) => void,
+  onAttemptFail?: (text: string) => void,
 ): Promise<ChatResult> {
   assertAiReady(ai);
   const isFree = ai.provider === 'free';
@@ -429,11 +431,17 @@ async function chatCompletion(
   let attemptSignal: AbortSignal = timeoutSignal;
   const failures: string[] = [];
   let response: Response | null = null;
+  // Free relays get a short per-attempt timeout and an overall budget for one step,
+  // so a busy relay can never make a chat hang for many minutes.
+  const freeStartedAt = Date.now();
+  const FREE_ATTEMPT_TIMEOUT_MS = 25_000;
+  const FREE_STEP_BUDGET_MS = 50_000;
+  const freeCanRetry = () => Date.now() - freeStartedAt < FREE_STEP_BUDGET_MS;
 
   for (let index = 0; index < attempts.length; index++) {
     const attempt = attempts[index];
     const last = index === attempts.length - 1;
-    timeoutSignal = AbortSignal.timeout(isFree ? 60_000 : 180_000);
+    timeoutSignal = AbortSignal.timeout(isFree ? FREE_ATTEMPT_TIMEOUT_MS : 180_000);
     attemptSignal = AbortSignal.any([signal, timeoutSignal]);
     let candidate: Response;
     try {
@@ -450,7 +458,10 @@ async function chatCompletion(
         if (isFree) {
           markFreeFailure(attempt.label, null, 'timeout');
           failures.push(`${attempt.label} timed out`);
-          if (!last) continue;
+          if (!last && freeCanRetry()) {
+            onAttemptFail?.('A free AI relay is slow right now — trying the next free relay…');
+            continue;
+          }
           throw new Error(freeFailureMessage(failures));
         }
         throw new Error(timeoutMessage);
@@ -459,7 +470,10 @@ async function chatCompletion(
       if (isFree) {
         markFreeFailure(attempt.label, null, cause);
         failures.push(`${attempt.label} (${cause})`);
-        if (!last) continue;
+        if (!last && freeCanRetry()) {
+          onAttemptFail?.('A free AI relay did not answer — trying the next one…');
+          continue;
+        }
         throw new Error(freeFailureMessage(failures));
       }
       throw new Error(`Could not reach the AI provider at ${normalizeBaseUrl(ai.baseUrl)} (${cause}). Check the Base URL and your internet connection.`);
@@ -471,7 +485,10 @@ async function chatCompletion(
         const detail = parseProviderMessage(rawText).slice(0, 140);
         markFreeFailure(attempt.label, candidate.status, detail);
         failures.push(`${attempt.label} (HTTP ${candidate.status}${detail ? `: ${detail}` : ''})`);
-        if (!last) continue;
+        if (!last && freeCanRetry()) {
+          onAttemptFail?.('A free AI relay is busy — trying the next one…');
+          continue;
+        }
         throw new Error(freeFailureMessage(failures));
       }
       throw new Error(friendlyHttpError(candidate.status, rawText, ai));
@@ -609,8 +626,13 @@ export async function runAgent(options: AgentOptions): Promise<string> {
   for (let step = 1; step <= maxSteps; step++) {
     if (signal.aborted) throw new AgentAbortError();
     emit({ type: 'step', step, maxSteps });
-    const response = await chatCompletion(ai, messages, tools, signal, (delta) =>
-      emit({ type: 'text_delta', delta, step }),
+    const response = await chatCompletion(
+      ai,
+      messages,
+      tools,
+      signal,
+      (delta) => emit({ type: 'text_delta', delta, step }),
+      (text) => emit({ type: 'status', text, step }),
     );
     if (signal.aborted) throw new AgentAbortError();
 
@@ -729,8 +751,13 @@ export async function runAgent(options: AgentOptions): Promise<string> {
     content:
       'You have reached the tool step limit. Do not call any more tools. Give your best final answer now from what you have learned, and clearly state anything that is unfinished.',
   });
-  const final = await chatCompletion(ai, messages, [], signal, (delta) =>
-    emit({ type: 'text_delta', delta, step: maxSteps + 1 }),
+  const final = await chatCompletion(
+    ai,
+    messages,
+    [],
+    signal,
+    (delta) => emit({ type: 'text_delta', delta, step: maxSteps + 1 }),
+    (text) => emit({ type: 'status', text, step: maxSteps + 1 }),
   );
   return final.content.trim() || 'I reached the step limit before finishing. Ask me to continue and I will pick up from here.';
 }

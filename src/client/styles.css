@@ -5068,3 +5068,178 @@ button {
   margin: 0;
 }
 
+/* API token fallback inside the Memory settings card */
+.memory-token-details {
+  margin-top: 4px;
+  border-top: 1px dashed var(--line);
+  padding-top: 12px;
+}
+
+.memory-token-details > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2, #4c5a53);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  user-select: none;
+}
+
+.memory-token-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.memory-token-details > summary::before {
+  content: '▸';
+  font-size: 11px;
+  transition: transform 0.15s ease;
+}
+
+.memory-token-details[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.memory-token-details[open] > summary {
+  margin-bottom: 12px;
+}
+
+/* ------------------------------------------- Full-screen live browser view */
+
+.focus-hud {
+  display: none;
+}
+
+.app-root.is-browser-focus .app-header {
+  display: none !important;
+}
+
+.app-root.is-browser-focus .workspace {
+  display: block !important;
+  position: static !important;
+}
+
+.app-root.is-browser-focus .pane-left {
+  display: none !important;
+}
+
+.app-root.is-browser-focus .pane-right {
+  display: flex !important;
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 55 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: var(--browser-deep, #0d1613) !important;
+  overflow: hidden !important;
+}
+
+.app-root.is-browser-focus .right-view-tabs {
+  display: none !important;
+}
+
+.app-root.is-browser-focus .right-view.is-active {
+  display: flex !important;
+  width: 100% !important;
+}
+
+.app-root.is-browser-focus .right-view > section {
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+.app-root.is-browser-focus .browser-panel {
+  border-radius: 0 !important;
+}
+
+/* Leave room above the floating prompt bar so the page is never covered. */
+.app-root.is-browser-focus .browser-stage {
+  padding-bottom: clamp(108px, 20vh, 176px);
+}
+
+.app-root.is-browser-focus .pane-chat {
+  display: block !important;
+  position: fixed !important;
+  left: 50% !important;
+  bottom: max(12px, env(safe-area-inset-bottom)) !important;
+  transform: translateX(-50%) !important;
+  z-index: 60 !important;
+  width: min(820px, calc(100vw - 20px)) !important;
+  height: auto !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  pointer-events: none;
+}
+
+.app-root.is-browser-focus .pane-chat .chat-panel {
+  display: block !important;
+  height: auto !important;
+  max-height: none !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+  pointer-events: none;
+}
+
+.app-root.is-browser-focus .chat-head,
+.app-root.is-browser-focus .chat-messages,
+.app-root.is-browser-focus .composer-foot {
+  display: none !important;
+}
+
+.app-root.is-browser-focus .pane-chat .focus-hud,
+.app-root.is-browser-focus .pane-chat .composer-area {
+  pointer-events: auto;
+}
+
+.app-root.is-browser-focus .focus-hud {
+  display: block !important;
+  margin: 0 10px 8px;
+  padding: 9px 14px;
+  max-height: 5.6em;
+  overflow-y: auto;
+  background: rgba(13, 22, 19, 0.84);
+  color: #f4f7f5;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.6);
+}
+
+.app-root.is-browser-focus .focus-hud:empty {
+  display: none !important;
+}
+
+.app-root.is-browser-focus .pane-chat .composer-area {
+  margin: 0 !important;
+  padding: 8px !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  border-radius: 20px !important;
+  background: rgba(18, 27, 23, 0.9) !important;
+  box-shadow: 0 22px 55px -18px rgba(0, 0, 0, 0.8) !important;
+  backdrop-filter: blur(14px);
+}
+
+.app-root.is-browser-focus .pane-chat .composer-area .composer {
+  background: #fbf8f1;
+}
+

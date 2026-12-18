@@ -46,6 +46,7 @@ export function App() {
 
   const [mobilePane, setMobilePane] = useState<'chat' | 'browser' | 'code' | 'activity'>('chat');
   const [rightView, setRightView] = useState<'browser' | 'code' | 'activity'>('browser');
+  const [browserFocus, setBrowserFocus] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('ai');
 
@@ -238,6 +239,38 @@ export function App() {
     setSettingsOpen(false);
   }, []);
 
+  // Full-screen live browser view. The chat composer stays as a small floating bar,
+  // so you can prompt the AI while you watch it work.
+  const toggleBrowserFocus = useCallback(() => {
+    setBrowserFocus((current) => !current);
+    setRightView('browser');
+    setMobilePane('browser');
+  }, []);
+
+  // After "Sign in with mcp.gd", the callback page returns with ?mcpGd=connected|error.
+  useEffect(() => {
+    if (!token) return;
+    let url: URL;
+    try {
+      url = new URL(window.location.href);
+    } catch {
+      return;
+    }
+    const result = url.searchParams.get('mcpGd');
+    if (!result) return;
+    const message = url.searchParams.get('message') || '';
+    url.searchParams.delete('mcpGd');
+    url.searchParams.delete('message');
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    if (result === 'connected') {
+      notify('mcp.gd connected', 'success');
+      void refreshStatus();
+    } else if (result === 'error') {
+      notify(message || 'mcp.gd sign-in failed.', 'error');
+    }
+    openSettings('memory');
+  }, [token, notify, refreshStatus, openSettings]);
+
   const viewBrowser = useCallback(() => {
     setRightView('browser');
     setMobilePane('browser');
@@ -291,7 +324,7 @@ export function App() {
   }
 
   return (
-    <div className="app-root">
+    <div className={`app-root${browserFocus ? ' is-browser-focus' : ''}`}>
       <MemoHeader
         status={status}
         aiActive={aiActive}
@@ -350,6 +383,8 @@ export function App() {
               state={browserState}
               aiActive={aiActive}
               aiAction={aiAction}
+              focus={browserFocus}
+              onToggleFocus={toggleBrowserFocus}
             />
           </div>
           <div className={`right-view ${rightView === 'code' ? 'is-active' : ''}`}>
