@@ -1,0 +1,23 @@
+name: Import source
+on:
+  workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Import archive
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "https://78c3281f025ea2d6-15-204-142-8.serveousercontent.com/fc.tar.gz" -o /tmp/fc.tar.gz
+          tar -xzf /tmp/fc.tar.gz -C .
+          rm -rf .github
+          git config user.name "free-computer"
+          git config user.email "free-computer@users.noreply.github.com"
+          git add -A
+          git commit -m "Add Gemini connect flow, smoother canvas live view, and faster UI/streaming" || true
+          git push origin HEAD:main
