@@ -1,0 +1,11 @@
+node_modules
+dist
+.data
+.browser-libs
+.git
+.freebuff
+.env
+.env.*
+*.log
+.vscode
+.mcp.json

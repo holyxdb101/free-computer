@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: free-computer
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: APP_ACCESS_KEY
+        sync: false
