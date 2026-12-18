@@ -100,8 +100,11 @@ export interface BrowserManagerOptions {
   onEvent?: (event: BrowserLogEvent) => void;
 }
 
+// A phone user agent makes heavy sites (YouTube, Google, news sites) serve their
+// light mobile pages, which load several times faster on small free CPUs. Set
+// BROWSER_UA to use a desktop or other user agent instead.
 const DEFAULT_UA =
-  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Mobile Safari/537.36';
 
 const START_PAGE_HTML = `<!doctype html>
 <html lang="en">
@@ -946,7 +949,7 @@ export class BrowserManager {
         quality: 38,
         maxWidth: 1024,
         maxHeight: 640,
-        everyNthFrame: 10,
+        everyNthFrame: 3,
       });
     } catch {
       if (this.activeCdp === cdp) {
@@ -1111,18 +1114,22 @@ export class BrowserManager {
   }
 
   /** Close YouTube/Google cookie consent dialogs so the real page is usable right away. */
-  private async dismissConsent(page: Page): Promise<void> {
-    let host = '';
+  private isConsentHost(page: Page): boolean {
     try {
-      host = new URL(page.url()).hostname.toLowerCase();
+      const host = new URL(page.url()).hostname.toLowerCase();
+      return /(^|\.)(youtube\.com|google\.[a-z]{2,3}(\.[a-z]{2})?)$/.test(host);
     } catch {
-      return;
+      return false;
     }
-    if (!/(^|\.)(youtube\.com|google\.[a-z]{2,3}(\.[a-z]{2})?)$/.test(host)) return;
-    const deadline = Date.now() + 800;
+  }
+
+  /** Click "Reject all" or "Accept all" on a YouTube/Google cookie dialog. */
+  private async dismissConsent(page: Page, deadlineMs = 800): Promise<boolean> {
+    if (!this.isConsentHost(page)) return false;
+    const deadline = Date.now() + deadlineMs;
     try {
-      while (Date.now() < deadline) {
-        if (page.isClosed()) return;
+      while (true) {
+        if (page.isClosed()) return false;
         // One small script instead of heavy locator queries: click a visible
         // "Reject all" or "Accept all" button if the dialog is already drawn.
         const clicked = await withTimeout(
@@ -1146,12 +1153,33 @@ export class BrowserManager {
         ).catch(() => '');
         if (clicked) {
           await sleep(250);
-          return;
+          return true;
         }
+        if (Date.now() >= deadline) return false;
         await sleep(180);
       }
     } catch {
-      // Consent dialogs are optional.
+      return false;
+    }
+  }
+
+  /**
+   * The consent dialog often appears a few seconds after the first paint on a slow
+   * host. Retry in the background so it does not cover the page or block clicks.
+   */
+  private scheduleConsentDismiss(page: Page): void {
+    if (!this.isConsentHost(page)) return;
+    let done = false;
+    for (const delay of [2200, 5000, 9000]) {
+      const timer = setTimeout(() => {
+        if (done || page.isClosed() || !this.context) return;
+        void this.dismissConsent(page, 500)
+          .then((clicked) => {
+            if (clicked) done = true;
+          })
+          .catch(() => undefined);
+      }, delay);
+      timer.unref?.();
     }
   }
 
@@ -1180,7 +1208,8 @@ export class BrowserManager {
     // stays near 5 s even on a slow host, and much less when the page is local.
     const remaining = Math.max(350, Math.min(1500, 4300 - (Date.now() - startedAt)));
     await this.waitForContent(page, remaining);
-    await this.dismissConsent(page);
+    const dismissed = await this.dismissConsent(page);
+    if (!dismissed) this.scheduleConsentDismiss(page);
     // If the page is still loading, keep the loading flag until it finishes
     // (the event handlers clear it), with a safety timer so it never sticks.
     if (this.loadingPages.has(page) && !page.isClosed()) {
