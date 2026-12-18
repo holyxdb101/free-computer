@@ -194,23 +194,46 @@ async function restoreFromCloud(): Promise<void> {
     const payload = (await res.json()) as Partial<SnapshotPayload>;
     const files = payload && typeof payload.files === 'object' && payload.files ? payload.files : {};
     let restored = 0;
+    let updated = 0;
     let configTouched = false;
     for (const [rawRel, entry] of Object.entries(files)) {
       const rel = safeRelative(rawRel);
       if (!rel || !entry || typeof entry.data !== 'string') continue;
       const abs = absFor(rel);
-      if (fs.existsSync(abs)) continue; // Never overwrite local files.
+      const cloudMtime = Number(entry.mtimeMs) || 0;
+      let local: fs.Stats | null = null;
+      try {
+        local = fs.lstatSync(abs);
+      } catch {
+        local = null;
+      }
+      if (local && !local.isFile()) continue;
+      // A cloud file wins when the local copy is missing or older. A standby
+      // backend taking over has an old config.json; the newer cloud copy (with the
+      // latest API keys and tokens) must replace it, or those settings are lost.
+      if (local && !(cloudMtime > Math.round(local.mtimeMs) + 500)) continue;
       const buffer = Buffer.from(entry.data, 'base64');
       if (!buffer.length && !SINGLE_FILES.includes(rel)) continue;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, buffer, { mode: 0o600 });
-      restored += 1;
+      if (cloudMtime > 0) {
+        try {
+          const when = new Date(cloudMtime);
+          fs.utimesSync(abs, when, when);
+        } catch {
+          // Keep the fresh mtime if setting it fails.
+        }
+      }
+      if (local) updated += 1;
+      else restored += 1;
       if (SINGLE_FILES.includes(rel)) configTouched = true;
     }
     if (configTouched) reloadConfig();
     state.restoredAt = new Date().toISOString();
-    state.restoredFiles = restored;
-    if (restored > 0) console.log(`[cloud-sync] Restored ${restored} file${restored === 1 ? '' : 's'} from cloud backup.`);
+    state.restoredFiles = restored + updated;
+    if (restored + updated > 0) {
+      console.log(`[cloud-sync] Restored ${restored} new and updated ${updated} changed file(s) from cloud backup.`);
+    }
   } catch (err) {
     state.lastError = `restore failed: ${err instanceof Error ? err.message : String(err)}`;
     console.warn(`[cloud-sync] Could not restore the cloud backup: ${state.lastError}`);

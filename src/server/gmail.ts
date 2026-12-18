@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { google } from 'googleapis';
 import {
   DOWNLOADS_DIR,
   OUTPUTS_DIR,
@@ -22,6 +21,15 @@ export class GmailError extends Error {
 }
 
 export const GMAIL_SCOPES = ['https://www.googleapis.com/auth/gmail.modify'];
+
+// googleapis is a large package (about 80 MB of heap). Load it only when Gmail
+// sign-in or a Gmail action really runs, so it does not sit in memory all the time.
+type GoogleApis = typeof import('googleapis');
+let googleApisPromise: Promise<GoogleApis> | null = null;
+function loadGoogleApis(): Promise<GoogleApis> {
+  if (!googleApisPromise) googleApisPromise = import('googleapis');
+  return googleApisPromise;
+}
 
 interface StoredTokens {
   access_token?: string | null;
@@ -457,11 +465,12 @@ export class GmailService {
     return Boolean(this.tokens && (this.tokens.refresh_token || this.tokens.access_token));
   }
 
-  private makeClient(redirectUri = 'http://localhost') {
+  private async makeClient(redirectUri = 'http://localhost') {
     const creds = getGmailCredentials();
     if (!creds.clientId || !creds.clientSecret) {
       throw new GmailError('Google sign-in needs a Google OAuth Client ID and Client Secret. Open Settings → Gmail to add them (free, about 2 minutes).');
     }
+    const { google } = await loadGoogleApis();
     const oauth = new google.auth.OAuth2(creds.clientId, creds.clientSecret, redirectUri);
     if (this.tokens) oauth.setCredentials(this.tokens as any);
     oauth.on('tokens', (incoming) => {
@@ -470,18 +479,18 @@ export class GmailService {
     return { oauth, gmail: google.gmail({ version: 'v1', auth: oauth }) };
   }
 
-  private requireClient() {
+  private async requireClient() {
     if (!this.isConnectedLocally()) {
       throw new GmailError('Gmail is not connected. Open Settings → Gmail and sign in with Google (or connect with an app password).');
     }
     return this.makeClient();
   }
 
-  beginAuth(redirectUri: string, state: string): string {
+  async beginAuth(redirectUri: string, state: string): Promise<string> {
     if (!this.hasCredentials()) {
       throw new GmailError('Add your Google OAuth Client ID and Client Secret first, then click Sign in with Google.');
     }
-    const { oauth } = this.makeClient(redirectUri);
+    const { oauth } = await this.makeClient(redirectUri);
     return oauth.generateAuthUrl({
       access_type: 'offline',
       scope: GMAIL_SCOPES,
@@ -493,7 +502,7 @@ export class GmailService {
 
   async completeAuth(code: string, redirectUri: string): Promise<{ email: string }> {
     try {
-      const { oauth, gmail } = this.makeClient(redirectUri);
+      const { oauth, gmail } = await this.makeClient(redirectUri);
       const { tokens } = await oauth.getToken(code);
       // OAuth access replaces any old app-password connection.
       await this.imap.disconnect();
@@ -520,7 +529,7 @@ export class GmailService {
       return { connected: true, email: this.profileCache.email, method: 'oauth' };
     }
     try {
-      const { gmail } = this.makeClient();
+      const { gmail } = await this.makeClient();
       const profile = await gmail.users.getProfile({ userId: 'me' });
       const email = profile.data.emailAddress || '';
       this.profileCache = { email, expires: Date.now() + 30_000 };
@@ -540,7 +549,7 @@ export class GmailService {
   async disconnect(): Promise<void> {
     try {
       if (this.tokens && this.hasCredentials()) {
-        const { oauth } = this.makeClient();
+        const { oauth } = await this.makeClient();
         const token = this.tokens.refresh_token || this.tokens.access_token || '';
         if (token) await oauth.revokeToken(token).catch(() => undefined);
       }
@@ -605,7 +614,7 @@ export class GmailService {
       attachments,
     });
     try {
-      const { gmail } = this.requireClient();
+      const { gmail } = await this.requireClient();
       const res = await gmail.users.messages.send({
         userId: 'me',
         requestBody: { raw, ...(input.threadId ? { threadId: input.threadId } : {}) },
@@ -663,7 +672,7 @@ export class GmailService {
   async listMessages(input: { query?: string; maxResults?: number; labelIds?: string[] }) {
     if (this.imap.hasCredentials()) return this.imap.listMessages(input);
     try {
-      const { gmail } = this.requireClient();
+      const { gmail } = await this.requireClient();
       const maxResults = Math.min(50, Math.max(1, Math.round(input.maxResults || 10)));
       const list = await gmail.users.messages.list({
         userId: 'me',
@@ -702,7 +711,7 @@ export class GmailService {
     const messageId = String(id || '').trim();
     if (!messageId) throw new GmailError('A Gmail message ID is required.');
     try {
-      const { gmail } = this.requireClient();
+      const { gmail } = await this.requireClient();
       const res = await gmail.users.messages.get({ userId: 'me', id: messageId, format: 'full' });
       return parseGmailMessage(res.data);
     } catch (err) {
@@ -727,7 +736,7 @@ export class GmailService {
       attachments,
     });
     try {
-      const { gmail } = this.requireClient();
+      const { gmail } = await this.requireClient();
       const res = await gmail.users.drafts.create({ userId: 'me', requestBody: { message: { raw } } });
       return { draftId: res.data.id || '', messageId: res.data.message?.id || '', threadId: res.data.message?.threadId || '' };
     } catch (err) {
@@ -739,7 +748,7 @@ export class GmailService {
   async listDrafts(maxResults = 10) {
     if (this.imap.hasCredentials()) return this.imap.listDrafts(maxResults);
     try {
-      const { gmail } = this.requireClient();
+      const { gmail } = await this.requireClient();
       const limit = Math.min(25, Math.max(1, Math.round(maxResults)));
       const list = await gmail.users.drafts.list({ userId: 'me', maxResults: limit });
       const drafts: { draftId: string; messageId: string; to: string; subject: string; snippet: string }[] = [];
@@ -770,7 +779,7 @@ export class GmailService {
     if (this.imap.hasCredentials()) return this.imap.sendDraft(draftId);
     if (!draftId) throw new GmailError('A draft ID is required.');
     try {
-      const { gmail } = this.requireClient();
+      const { gmail } = await this.requireClient();
       const res = await gmail.users.drafts.send({ userId: 'me', requestBody: { id: draftId } });
       return { id: res.data.id || '', threadId: res.data.threadId || '' };
     } catch (err) {
@@ -782,7 +791,7 @@ export class GmailService {
   async modifyMessage(id: string, addLabelIds?: string[], removeLabelIds?: string[]) {
     if (this.imap.hasCredentials()) return this.imap.modifyMessage(id, addLabelIds, removeLabelIds);
     try {
-      const { gmail } = this.requireClient();
+      const { gmail } = await this.requireClient();
       const res = await gmail.users.messages.modify({
         userId: 'me',
         id,
@@ -808,7 +817,7 @@ export class GmailService {
   async trash(id: string) {
     if (this.imap.hasCredentials()) return this.imap.trash(id);
     try {
-      const { gmail } = this.requireClient();
+      const { gmail } = await this.requireClient();
       const res = await gmail.users.messages.trash({ userId: 'me', id });
       return { id: res.data.id || id, threadId: res.data.threadId || '', trashed: true };
     } catch (err) {
@@ -820,7 +829,7 @@ export class GmailService {
   async listLabels() {
     if (this.imap.hasCredentials()) return this.imap.listLabels();
     try {
-      const { gmail } = this.requireClient();
+      const { gmail } = await this.requireClient();
       const res = await gmail.users.labels.list({ userId: 'me' });
       return (res.data.labels || [])
         .filter((l) => l.id && l.name)
@@ -835,7 +844,7 @@ export class GmailService {
   async downloadAttachment(input: { messageId: string; attachmentId: string; filename?: string }) {
     if (this.imap.hasCredentials()) return this.imap.downloadAttachment(input);
     try {
-      const { gmail } = this.requireClient();
+      const { gmail } = await this.requireClient();
       const res = await gmail.users.messages.attachments.get({
         userId: 'me',
         messageId: input.messageId,

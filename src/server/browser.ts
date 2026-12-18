@@ -255,10 +255,102 @@ export function assertSafeHttpUrl(raw: string): string {
   return parsed.toString();
 }
 
+// Common site names people (and the AI) type without a domain.
+const SITE_ALIASES: Record<string, string> = {
+  youtube: 'https://www.youtube.com',
+  google: 'https://www.google.com',
+  gmail: 'https://mail.google.com',
+  'google maps': 'https://www.google.com/maps',
+  maps: 'https://www.google.com/maps',
+  'google news': 'https://news.google.com',
+  news: 'https://news.google.com',
+  'google drive': 'https://drive.google.com',
+  drive: 'https://drive.google.com',
+  'google docs': 'https://docs.google.com',
+  docs: 'https://docs.google.com',
+  reddit: 'https://www.reddit.com',
+  wikipedia: 'https://www.wikipedia.org',
+  twitter: 'https://x.com',
+  x: 'https://x.com',
+  facebook: 'https://www.facebook.com',
+  instagram: 'https://www.instagram.com',
+  tiktok: 'https://www.tiktok.com',
+  github: 'https://github.com',
+  netflix: 'https://www.netflix.com',
+  amazon: 'https://www.amazon.com',
+  'hacker news': 'https://news.ycombinator.com',
+  hackernews: 'https://news.ycombinator.com',
+  twitch: 'https://www.twitch.tv',
+  linkedin: 'https://www.linkedin.com',
+  whatsapp: 'https://web.whatsapp.com',
+  chatgpt: 'https://chatgpt.com',
+  spotify: 'https://open.spotify.com',
+  roblox: 'https://www.roblox.com',
+  pinterest: 'https://www.pinterest.com',
+  'stack overflow': 'https://stackoverflow.com',
+  stackoverflow: 'https://stackoverflow.com',
+  weather: 'https://weather.com',
+  yahoo: 'https://www.yahoo.com',
+  bing: 'https://www.bing.com',
+  duckduckgo: 'https://duckduckgo.com',
+};
+
+function siteAliasUrl(raw: string): string | null {
+  const key = raw.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+  return SITE_ALIASES[key] || null;
+}
+
+function labelForUrl(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+// "open YouTube", "go to example.com", "visit wikipedia.org" can be done right
+// away without waiting for the AI model. Anything with more steps returns null
+// and goes to the normal AI agent.
+const QUICK_OPEN_PATTERN =
+  /^(?:hey[,\s]+|ok[,\s]+|okay[,\s]+)?(?:please\s+)?(?:can\s+you\s+|could\s+you\s+|would\s+you\s+)?(?:open|go\s+to|goto|visit|navigate\s+to|launch|pull\s+up|bring\s+up|show\s+me)\s+(.+)$/i;
+const NON_SIMPLE_TARGET =
+  /\b(and|then|play|search|find|look\s+up|watch|click|type|scroll|log\s?in|sign\s?in|send|write|create|make|tell|explain|summar|read|download|upload|buy|book|order|fill|select|choose|answer|reply|comment|like|subscribe|pause|skip)\b/i;
+
+export function parseQuickOpenCommand(prompt: string): { url: string; label: string } | null {
+  let text = String(prompt ?? '').trim();
+  if (!text || text.length > 400) return null;
+  text = text
+    .replace(/[.!?]+$/g, '')
+    .replace(/\s+(?:please|for me|now)$/i, '')
+    .replace(/\s+in (?:the )?(?:virtual )?browser$/i, '')
+    .trim();
+  const match = text.match(QUICK_OPEN_PATTERN);
+  if (!match) return null;
+  const target = match[1].trim().replace(/^["'\u201c\u201d]+|["'\u201c\u201d]+$/g, '').replace(/\s+(?:please|for me|now)$/i, '').trim();
+  if (!target || target.length > 500) return null;
+  // A plain URL can contain words like "watch" or "search" in its path or query;
+  // that does not make it a multi-step task.
+  const bareUrl = /^https?:\/\/\S+$/i.test(target);
+  if (!bareUrl && NON_SIMPLE_TARGET.test(target)) return null;
+  const alias = siteAliasUrl(target);
+  if (alias) return { url: alias, label: labelForUrl(alias) };
+  const looksLikeAddress =
+    /^https?:\/\//i.test(target) || /^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?([/?#].*)?$/i.test(target);
+  if (!looksLikeAddress) return null;
+  try {
+    const url = resolveSmartInput(target);
+    return { url, label: labelForUrl(url) };
+  } catch {
+    return null;
+  }
+}
+
 export function resolveSmartInput(input: string, engine: SearchEngine = 'duckduckgo'): string {
   const raw = String(input ?? '').trim();
   if (!raw) throw new Error('Enter a web address or search text.');
   if (raw.length > 4000) throw new Error('That address or search text is too long.');
+  const alias = siteAliasUrl(raw);
+  if (alias) return alias;
   if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) {
     if (/^https?:\/\//i.test(raw)) return assertSafeHttpUrl(raw);
     if (/^[\w.-]+:\d+(\/.*)?$/i.test(raw) && !/^https?:/i.test(raw)) {
@@ -350,6 +442,16 @@ function clamp(value: number, min: number, max: number): number {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<T>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 // Evaluated as a string so tsx/esbuild cannot inject its __name() helper into page code.
@@ -520,7 +622,9 @@ export class BrowserManager {
     page.on('framenavigated', (frame) => {
       if (frame === page.mainFrame()) {
         this.resetPageLogs(id);
-        this.loadingPages.delete(page);
+        // Clear the old title so the tab list never shows the previous site's title
+        // while the new page is still loading.
+        this.titles.set(page, '');
         this.refreshTitleSoon(page);
         this.emitState();
       }
@@ -672,9 +776,28 @@ export class BrowserManager {
     fs.mkdirSync(this.profileDir, { recursive: true, mode: 0o700 });
     try {
       const headless = this.opts.headless ?? process.env.HEADLESS !== 'false';
-      const context = await chromium.launchPersistentContext(this.profileDir, {
+      // The lightweight headless shell uses far less memory than full Chromium, so the
+      // virtual browser works on free 512 MB hosts without running out of memory.
+      // Full Chromium stays as the fallback.
+      const preferredChannel = process.env.BROWSER_CHANNEL || 'chromium-headless-shell';
+      const baseArgs = [
+        '--no-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-blink-features=AutomationControlled',
+        '--autoplay-policy=user-gesture-required',
+        '--mute-audio',
+        '--disable-gpu',
+        '--disable-features=Translate,OptimizationHints',
+      ];
+      // Low-memory mode for the headless shell: one process, a small JavaScript
+      // heap, and Chromium's low-end-device savings. Heavy sites such as YouTube
+      // use about a third of the memory of normal Chromium this way.
+      const lowMemoryArgs =
+        preferredChannel === 'chromium'
+          ? []
+          : ['--single-process', '--no-zygote', '--enable-low-end-device-mode', '--js-flags=--max-old-space-size=96 --max-semi-space-size=2'];
+      const launchOptions = {
         headless,
-        channel: process.env.BROWSER_CHANNEL || 'chromium',
         viewport: VIEWPORT,
         screen: VIEWPORT,
         locale: 'en-US',
@@ -682,14 +805,20 @@ export class BrowserManager {
         acceptDownloads: true,
         downloadsPath: this.downloadsDir,
         ignoreDefaultArgs: ['--enable-automation'],
-        args: [
-          '--no-sandbox',
-          '--disable-dev-shm-usage',
-          '--disable-blink-features=AutomationControlled',
-          '--autoplay-policy=no-user-gesture-required',
-          '--disable-features=Translate,OptimizationHints',
-        ],
-      });
+        args: [...baseArgs, ...lowMemoryArgs],
+      };
+      let context: BrowserContext;
+      try {
+        context = await chromium.launchPersistentContext(this.profileDir, { ...launchOptions, channel: preferredChannel });
+      } catch (firstErr) {
+        if (preferredChannel === 'chromium') throw firstErr;
+        console.warn(`[browser] ${preferredChannel} did not start (${shortError(firstErr)}); trying full Chromium.`);
+        context = await chromium.launchPersistentContext(this.profileDir, {
+          ...launchOptions,
+          args: baseArgs,
+          channel: 'chromium',
+        });
+      }
       this.context = context;
       this.startingUp = true;
       context.on('page', (page) => {
@@ -702,7 +831,14 @@ export class BrowserManager {
         this.activeScreencastPage = null;
         this.activeCdp = null;
         this.tabs.clear();
+        this.loadingPages.clear();
         this.emitState();
+        // The single-process headless shell closes fully if a tab crashes. Bring it
+        // back automatically so the next action is fast and the live view recovers.
+        setTimeout(() => {
+          if (this.closing || this.context) return;
+          void this.ensureStarted().catch(() => undefined);
+        }, 300);
       });
 
       const existing = context.pages();
@@ -713,13 +849,14 @@ export class BrowserManager {
         if (!this.pageIds.has(first)) this.registerPage(first, false);
       }
       this.startingUp = false;
-      await this.activatePage(first, true);
+      await this.activatePage(first, false);
       if (first.url() === 'about:blank' || first.url() === '') {
         await this.loadStartPage(first);
       } else {
         this.loadingPages.delete(first);
         this.refreshTitleSoon(first);
         this.emitState();
+        await this.captureFrame(first);
       }
     } catch (err) {
       this.startingUp = false;
@@ -793,7 +930,7 @@ export class BrowserManager {
       if (this.activeScreencastPage !== page || this.activeCdp !== cdp) return;
       if (this.activeTabId !== this.pageIds.get(page)) return;
       const now = Date.now();
-      if (now - this.lastBroadcastAt < 150) return;
+      if (now - this.lastBroadcastAt < 200) return;
       this.lastBroadcastAt = now;
       if (typeof event.data !== 'string' || event.data.length < 100) return;
       const frame: BrowserFrame = { jpeg: event.data, ts: now, tabId: this.pageIds.get(page) || 0 };
@@ -801,14 +938,14 @@ export class BrowserManager {
       this.opts.onFrame?.(frame);
     });
     try {
-      // Smaller frames (1152x720, quality 50) are much faster to encode on a small
-      // free instance and much smoother to stream and decode in the browser.
+      // Smaller frames (1024x640, quality 45) at a lower frame rate use much less
+      // CPU on a small free instance, so watching the live view never slows the page.
       await cdp.send('Page.startScreencast', {
         format: 'jpeg',
-        quality: 50,
-        maxWidth: 1152,
-        maxHeight: 720,
-        everyNthFrame: 1,
+        quality: 45,
+        maxWidth: 1024,
+        maxHeight: 640,
+        everyNthFrame: 3,
       });
     } catch {
       if (this.activeCdp === cdp) {
@@ -823,7 +960,7 @@ export class BrowserManager {
     if (page.isClosed()) return;
     if (this.activeTabId !== this.pageIds.get(page) || !this.context) return;
     try {
-      const buffer = await page.screenshot({ type: 'jpeg', quality: 55, timeout: 6000 });
+      const buffer = await page.screenshot({ type: 'jpeg', quality: 50, timeout: 4000 });
       if (this.activeTabId !== this.pageIds.get(page)) return;
       const frame: BrowserFrame = { jpeg: buffer.toString('base64'), ts: Date.now(), tabId: this.pageIds.get(page) || 0 };
       this.lastFrame = frame;
@@ -938,14 +1075,14 @@ export class BrowserManager {
    * engines, until results are rendered. Many sites are JavaScript apps that finish
    * after domcontentloaded, so an immediate snapshot would otherwise be nearly empty.
    */
-  private async waitForContent(page: Page, maxWaitMs = 6000): Promise<void> {
+  private async waitForContent(page: Page, maxWaitMs = 3500): Promise<void> {
     const deadline = Date.now() + maxWaitMs;
-    await page.waitForTimeout(250).catch(() => undefined);
+    await sleep(150);
     while (Date.now() < deadline) {
       if (page.isClosed()) return;
       let info: any = null;
       try {
-        info = await page.evaluate(PAGE_SETTLE_SCRIPT);
+        info = await withTimeout(page.evaluate(PAGE_SETTLE_SCRIPT), 900, 'busy');
       } catch {
         info = null;
       }
@@ -953,24 +1090,57 @@ export class BrowserManager {
         const title = String(info.title || '').trim();
         const blankTitle = !title || title === 'Untitled' || /^https?:\/\//i.test(title);
         const busyTitle = /\b(loading|just a moment|please wait|checking your browser|redirecting)\b/i.test(title);
-        const hasContent = Number(info.textLength) >= 60 || Number(info.interactive) >= 4;
+        const hasContent = Number(info.textLength) >= 40 || Number(info.interactive) >= 3;
         const settled = info.readyState === 'complete' || info.readyState === 'interactive';
         if (settled && !blankTitle && !busyTitle && hasContent && info.resultsReady) {
-          await page.waitForTimeout(200).catch(() => undefined);
+          await sleep(120);
           return;
         }
       }
-      await page.waitForTimeout(220).catch(() => undefined);
+      await sleep(180);
+    }
+  }
+
+  /** Close YouTube/Google cookie consent dialogs so the real page is usable right away. */
+  private async dismissConsent(page: Page): Promise<void> {
+    let host = '';
+    try {
+      host = new URL(page.url()).hostname.toLowerCase();
+    } catch {
+      return;
+    }
+    if (!/(^|\.)(youtube\.com|google\.[a-z]{2,3}(\.[a-z]{2})?)$/.test(host)) return;
+    const deadline = Date.now() + 1300;
+    const selector = 'button, tp-yt-paper-button, [role="button"]';
+    try {
+      while (Date.now() < deadline) {
+        if (page.isClosed()) return;
+        for (const pattern of [/^\s*reject all\s*$/i, /^\s*accept all\s*$/i]) {
+          const button = page.locator(selector, { hasText: pattern }).first();
+          const visible = await withTimeout(button.isVisible().catch(() => false), 350, 'busy').catch(() => false);
+          if (visible) {
+            await withTimeout(button.click({ timeout: 1200 }).catch(() => undefined), 1400, 'busy').catch(() => undefined);
+            await sleep(250);
+            return;
+          }
+        }
+        await sleep(150);
+      }
+    } catch {
+      // Consent dialogs are optional.
     }
   }
 
   private async gotoUrl(page: Page, url: string): Promise<{ url: string; timedOut: boolean }> {
     const safe = assertSafeHttpUrl(url);
+    const startedAt = Date.now();
     this.loadingPages.add(page);
     this.emitState();
     let timedOut = false;
     try {
-      await page.goto(safe, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      // Never wait 45 seconds for one page: after 7.5 s the page keeps loading in
+      // the background, and the result reports that it is still loading.
+      await page.goto(safe, { waitUntil: 'domcontentloaded', timeout: 7500 });
     } catch (err) {
       const raw = shortError(err);
       if ((err as any)?.name === 'TimeoutError' || /Timeout \d+ms exceeded/i.test(raw)) {
@@ -982,27 +1152,60 @@ export class BrowserManager {
       this.loadingPages.delete(page);
       this.emitState();
     }
-    await this.waitForContent(page, 6500);
+    await this.dismissConsent(page);
+    const remaining = Math.max(900, Math.min(3200, 9400 - (Date.now() - startedAt)));
+    await this.waitForContent(page, remaining);
     this.refreshTitleSoon(page);
     return { url: page.url(), timedOut };
   }
 
+  private browserGone(page?: Page): boolean {
+    return Boolean(page?.isClosed()) || !this.context;
+  }
+
+  /** Restart the tiny browser after a crash so the next try has a clean tab. */
+  private async restartBrowser(): Promise<void> {
+    await withTimeout(this.destroy().catch(() => undefined), 4000, 'restart timeout').catch(() => undefined);
+    await this.ensureStarted();
+  }
+
   async navigate(input: string, engine: SearchEngine = 'duckduckgo'): Promise<{ url: string; timedOut: boolean }> {
     return this.exclusive(async () => {
-      await this.ensureStarted();
       const url = resolveSmartInput(input, engine);
-      const page = this.currentPage();
-      return this.gotoUrl(page, url);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await this.ensureStarted();
+        const page = this.currentPage();
+        try {
+          const result = await this.gotoUrl(page, url);
+          if (!this.browserGone(page)) return result;
+        } catch (err) {
+          const message = String(err instanceof Error ? err.message : err);
+          if (attempt === 1 || !/closed|crash|Target page|Target closed/i.test(message)) throw err;
+        }
+        // The single-process browser closed (for example a heavy page hit a memory
+        // limit). Start a fresh browser and try the address one more time.
+        await this.restartBrowser();
+      }
+      throw new Error('The virtual browser closed while opening that page. It has been restarted — try again.');
     });
   }
 
   async search(query: string, engine: SearchEngine = 'duckduckgo'): Promise<{ url: string; engine: SearchEngine; timedOut: boolean }> {
     return this.exclusive(async () => {
-      await this.ensureStarted();
       const url = buildSearchUrl(query, engine);
-      const page = this.currentPage();
-      const result = await this.gotoUrl(page, url);
-      return { ...result, engine };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await this.ensureStarted();
+        const page = this.currentPage();
+        try {
+          const result = await this.gotoUrl(page, url);
+          if (!this.browserGone(page)) return { ...result, engine };
+        } catch (err) {
+          const message = String(err instanceof Error ? err.message : err);
+          if (attempt === 1 || !/closed|crash|Target page|Target closed/i.test(message)) throw err;
+        }
+        await this.restartBrowser();
+      }
+      throw new Error('The virtual browser closed while searching. It has been restarted — try again.');
     });
   }
 
@@ -1013,7 +1216,7 @@ export class BrowserManager {
       this.loadingPages.add(page);
       this.emitState();
       try {
-        await page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 8000 });
       } catch (err) {
         const raw = shortError(err);
         if (!((err as any)?.name === 'TimeoutError' || /Timeout \d+ms exceeded/i.test(raw))) {
@@ -1023,7 +1226,8 @@ export class BrowserManager {
         this.loadingPages.delete(page);
         this.emitState();
       }
-      await this.waitForContent(page, 6000);
+      await this.dismissConsent(page);
+      await this.waitForContent(page, 2800);
     });
   }
 
@@ -1044,8 +1248,8 @@ export class BrowserManager {
       let moved = false;
       try {
         const response = direction === 'back'
-          ? await page.goBack({ waitUntil: 'domcontentloaded', timeout: 30000 })
-          : await page.goForward({ waitUntil: 'domcontentloaded', timeout: 30000 });
+          ? await page.goBack({ waitUntil: 'domcontentloaded', timeout: 8000 })
+          : await page.goForward({ waitUntil: 'domcontentloaded', timeout: 8000 });
         moved = response !== null;
       } catch (err) {
         const raw = shortError(err);
@@ -1056,7 +1260,8 @@ export class BrowserManager {
         this.loadingPages.delete(page);
         this.emitState();
       }
-      await this.waitForContent(page, 5000);
+      await this.dismissConsent(page);
+      await this.waitForContent(page, 2200);
       return moved;
     });
   }
@@ -1069,11 +1274,12 @@ export class BrowserManager {
   }
 
   private async afterInteraction(fallbackPage?: Page): Promise<void> {
-    await sleep(450);
+    await sleep(250);
     const page = this.currentPageOrNull() || fallbackPage;
     if (!page || page.isClosed()) return;
-    await page.waitForLoadState('domcontentloaded', { timeout: 7000 }).catch(() => undefined);
-    await this.waitForContent(page, 5000);
+    await withTimeout(page.waitForLoadState('domcontentloaded', { timeout: 3000 }).catch(() => undefined), 3300, 'busy').catch(() => undefined);
+    await this.dismissConsent(page);
+    await this.waitForContent(page, 2200);
   }
 
   private async resolveTarget(page: Page, target: TargetInput): Promise<Locator> {
@@ -1451,7 +1657,11 @@ export class BrowserManager {
     return this.exclusive(async () => {
       await this.ensureStarted();
       const page = this.currentPage();
-      const observation = await this.observeInternal(page);
+      const observation = await withTimeout(
+        this.observeInternal(page),
+        6000,
+        'The page is busy and did not answer in time. Try again in a moment — it may still be loading.',
+      );
       const consoleErrors = this.consoleFor(page)
         .filter((entry) => entry.type === 'error' || entry.type === 'pageerror')
         .slice(-6)
@@ -1470,7 +1680,7 @@ export class BrowserManager {
       };
       if (options.includeScreenshot) {
         try {
-          const buffer = await page.screenshot({ type: 'jpeg', quality: 65, timeout: 12000 });
+          const buffer = await page.screenshot({ type: 'jpeg', quality: 65, timeout: 8000 });
           return { ...observation, ...extras, screenshot: buffer.toString('base64') };
         } catch {
           return { ...observation, ...extras };
@@ -1501,7 +1711,7 @@ export class BrowserManager {
       }
       return {
         url: this.displayUrl(page.url()) || '(new tab)',
-        title: await page.title().catch(() => ''),
+        title: await withTimeout(page.title(), 700, '').catch(() => ''),
         entries,
         total: filtered.length,
       };
@@ -1530,7 +1740,7 @@ export class BrowserManager {
       }
       return {
         url: this.displayUrl(page.url()) || '(new tab)',
-        title: await page.title().catch(() => ''),
+        title: await withTimeout(page.title(), 700, '').catch(() => ''),
         entries,
         total: filtered.length,
       };
@@ -1545,7 +1755,7 @@ export class BrowserManager {
       if (!q) throw new Error('Enter text to find on the page.');
       const maxMatches = clamp(Math.round(Number(options.maxMatches) || 10), 1, 40);
       const matchCase = Boolean(options.matchCase);
-      const result = await page.evaluate(
+      const result = await withTimeout(page.evaluate(
         ({ q, matchCase, maxMatches }) => {
           const raw = document.body?.innerText || '';
           const haystack = matchCase ? raw : raw.toLowerCase();
@@ -1581,7 +1791,7 @@ export class BrowserManager {
           return { count, matches, scrolled };
         },
         { q, matchCase, maxMatches },
-      );
+      ), 6000, 'The page is busy and did not answer in time. Try again in a moment — it may still be loading.');
       return {
         query: q,
         count: result.count,
@@ -1597,13 +1807,17 @@ export class BrowserManager {
       await this.ensureStarted();
       const page = this.currentPage();
       const limit = clamp(Math.round(maxChars), 1500, 30000);
-      const data = await page.evaluate(() => {
-        const text = (document.body?.innerText || '')
-          .replace(/[ \t]+\n/g, '\n')
-          .replace(/\n{3,}/g, '\n\n')
-          .trim();
-        return { url: location.href, title: document.title || 'Untitled', text };
-      });
+      const data = await withTimeout(
+        page.evaluate(() => {
+          const text = (document.body?.innerText || '')
+            .replace(/[ \t]+\n/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+          return { url: location.href, title: document.title || 'Untitled', text };
+        }),
+        6000,
+        'The page is busy and did not answer in time. Try again in a moment — it may still be loading.',
+      );
       const truncated = data.text.length > limit;
       return { ...data, text: data.text.slice(0, limit), truncated };
     });
@@ -1615,7 +1829,7 @@ export class BrowserManager {
       const page = this.currentPage();
       const quality = clamp(Math.round(Number(options.quality) || 70), 30, 90);
       const buffer = await page.screenshot({ type: 'jpeg', quality, fullPage: Boolean(options.fullPage), timeout: 20000 });
-      return { data: buffer.toString('base64'), mime: 'image/jpeg', url: page.url(), title: await page.title().catch(() => '') };
+      return { data: buffer.toString('base64'), mime: 'image/jpeg', url: page.url(), title: await withTimeout(page.title(), 800, '').catch(() => '') };
     });
   }
 

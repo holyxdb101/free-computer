@@ -29,7 +29,7 @@ import {
   updateAiConfig,
   updateGmailCredentials,
 } from './config';
-import { BrowserManager, isSearchEngine } from './browser';
+import { BrowserManager, isSearchEngine, parseQuickOpenCommand } from './browser';
 import { GmailService } from './gmail';
 import { ToolRegistry } from './tools';
 import { AgentAbortError, AgentConfigError, listModels, runAgent } from './ai';
@@ -469,6 +469,9 @@ app.post('/api/memory/mcp-gd/start', async (req, res) => {
   try {
     const redirectUri = `${getBaseUrl(req)}/auth/mcp-gd/callback`;
     const result = await startMemoryGdOAuth(redirectUri);
+    // Back up the registered client right away, so the callback works even if
+    // another backend handles it after a restart or failover.
+    await saveCloudNow();
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: cleanError(err) });
@@ -624,12 +627,12 @@ app.put('/api/gmail/credentials', async (req, res) => {
   res.json({ ok: true, gmail: await gmailPublicStatus(req) });
 });
 
-app.post('/api/gmail/connect', (req, res) => {
+app.post('/api/gmail/connect', async (req, res) => {
   try {
     cleanupOAuthStates();
     const redirectUri = `${getBaseUrl(req)}/auth/google/callback`;
     const state = crypto.randomBytes(24).toString('base64url');
-    const authUrl = gmail.beginAuth(redirectUri, state);
+    const authUrl = await gmail.beginAuth(redirectUri, state);
     oauthStates.set(state, { redirectUri, createdAt: Date.now() });
     res.json({ authUrl, redirectUri });
   } catch (err) {
@@ -1067,6 +1070,64 @@ io.on('connection', (socket) => {
     socket.emit('chat:start', { chatId });
     pushActivity({ kind: 'chat', text: `You asked: ${prompt.replace(/\s+/g, ' ').slice(0, 160)}` });
 
+    // Simple "open YouTube", "go to example.com", "visit wikipedia.org" commands
+    // run right away in the browser. This takes a few seconds and does not wait
+    // for the AI model. Anything with more steps goes to the normal AI agent.
+    const quickOpen = parseQuickOpenCommand(prompt);
+    if (quickOpen) {
+      socket.emit('chat:status', { chatId, text: `Opening ${quickOpen.label}…` });
+      void (async () => {
+        const callId = `quick_${Date.now().toString(36)}`;
+        const startedAt = Date.now();
+        try {
+          socket.emit('chat:tool_start', { chatId, callId, name: 'browser_navigate', args: { url: quickOpen.url } });
+          const result = await registry.execute('browser_navigate', { url: quickOpen.url });
+          socket.emit('chat:tool_end', {
+            chatId,
+            callId,
+            name: 'browser_navigate',
+            ok: !result.isError,
+            summary: result.summary || (result.isError ? 'Failed' : 'Opened the website'),
+            detail: String(result.text ?? '').slice(0, 1600),
+            durationMs: Date.now() - startedAt,
+          });
+          if (controller.signal.aborted) {
+            socket.emit('chat:aborted', { chatId });
+            return;
+          }
+          if (result.isError) {
+            const message = String(result.text ?? 'Could not open the website.').replace(/^TOOL_ERROR:\s*/i, '').slice(0, 800);
+            pushActivity({ kind: 'error', text: message.slice(0, 280) });
+            socket.emit('chat:error', { chatId, message });
+            return;
+          }
+          const state = await browser.getState().catch(() => null);
+          const tab = state?.tabs.find((item) => item.active);
+          const rawTitle = tab?.title || '';
+          const loadingTitle = !rawTitle || /^Loading\s/i.test(rawTitle);
+          const title = loadingTitle ? quickOpen.label : rawTitle;
+          const finalUrl = tab?.url || quickOpen.url;
+          const stillLoading = tab?.loading || loadingTitle ? ' The page is still loading, so it may fill in over the next few seconds.' : '';
+          socket.emit('chat:done', {
+            chatId,
+            content: `Opened ${title} — ${finalUrl}.${stillLoading}`,
+          });
+        } catch (err) {
+          if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+            socket.emit('chat:aborted', { chatId });
+          } else {
+            const message = cleanError(err);
+            pushActivity({ kind: 'error', text: message.slice(0, 280) });
+            socket.emit('chat:error', { chatId, message });
+          }
+        } finally {
+          activeControllers.delete(controller);
+          if (activeChat?.chatId === chatId) activeChat = null;
+        }
+      })();
+      return;
+    }
+
     void (async () => {
       try {
         const content = await runAgent({
@@ -1192,4 +1253,11 @@ server.listen(PORT, HOST, () => {
   startCloudSync();
   startPeerKeepalive();
   void syncMemoryTools().catch(() => undefined);
+  // Start the lightweight virtual browser right after boot so the first "open
+  // YouTube" or AI browser action does not wait for a cold browser start.
+  if (process.env.BROWSER_PREWARM !== 'false') {
+    setTimeout(() => {
+      void browser.ensureStarted().catch(() => undefined);
+    }, 1500);
+  }
 });
